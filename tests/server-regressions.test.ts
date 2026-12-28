@@ -1,0 +1,213 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import ffmpeg from 'ffmpeg-static';
+import { WebSocket } from 'ws';
+import { AnalysisPool, isPlaylistUrl, parseFirstJson, summarizeMedia } from '../src/lib/analysis.server';
+import { getAudioEncoderArgs } from '../src/lib/audioEnhancement';
+import { buildConversionArgs, conversionErrorMessage, parseMediaProbe } from '../src/lib/conversion.server';
+import { CookieLeases } from '../src/lib/cookieLease.server';
+import { DownloadJournal } from '../src/lib/downloadJournal.server';
+import { EgressProxy, needsEgressProxy } from '../src/lib/egressProxy.server';
+import { classifyMediaError, withoutServerDetails } from '../src/lib/mediaErrors.server';
+import { isPrivateAddress } from '../src/lib/netSafety.server';
+import { runTool, spawnTool, stopProcessTree } from '../src/lib/processes.server';
+import { contentSecurityPolicy } from '../src/lib/staticFiles.server';
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const temporary = (name: string) => fs.mkdtempSync(path.join(os.tmpdir(), `pullio-${name}-`));
+
+test('playlist links are recognized by their address, not by words in a title', () => {
+  for (const url of ['https://www.youtube.com/watch?v=a&list=PL1', 'https://www.youtube.com/playlist?list=PL1', 'https://soundcloud.com/artist/sets/album-one',
+    'https://vimeo.com/showcase/123', 'https://www.bilibili.com/list/123?sid=4', 'https://example.com/playlist/7']) assert.equal(isPlaylistUrl(url), true, url);
+  for (const url of ['https://example.com/watch/my-playlist-tips', 'https://www.tiktok.com/@album.studio/video/1', 'https://vimeo.com/channels/staffpicks/76979871',
+    'https://www.youtube.com/watch?v=abc', 'https://soundcloud.com/artist/new-album-teaser', 'not a url']) assert.equal(isPlaylistUrl(url), false, url);
+});
+
+test('posts with several videos use the first JSON document', () => {
+  assert.deepEqual(parseFirstJson('{"id":1}\n{"id":2}\n'), { id: 1 });
+  assert.equal(summarizeMedia({ id: 1, title: 'A', formats: [] }).title, 'A');
+});
+
+test('analysis pool limits, shares, caches, and cancels work', async () => {
+  let running = 0; let peak = 0; let started = 0;
+  const pool = new AnalysisPool<string>({ limit: 2, maxWaiting: 2, ttlMs: 1000 });
+  const task = async (signal: AbortSignal) => {
+    started++; running++; peak = Math.max(peak, running);
+    await new Promise<void>((resolve) => { const timer = setTimeout(resolve, 40); signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }); });
+    running--; if (signal.aborted) throw new Error('stopped'); return 'done';
+  };
+  const all = ['a', 'a', 'b', 'c', 'd'].map((key) => pool.run(key, task));
+  await assert.rejects(pool.run('e', task), (error: any) => error.status === 429);
+  assert.deepEqual(await Promise.all(all), ['done', 'done', 'done', 'done', 'done']);
+  assert.equal(peak, 2); assert.equal(started, 4, 'identical links share one run'); assert.equal(pool.activeCount, 0);
+  await pool.run('a', task); assert.equal(started, 4, 'recent results are reused');
+  pool.clear(); await pool.run('a', task); assert.equal(started, 5, 'clearing forgets results');
+  // Work continues while someone still waits for it, and stops with the last client.
+  const first = new AbortController(); const second = new AbortController(); let stopped = false;
+  const slow = (signal: AbortSignal) => new Promise<string>((resolve) => { signal.addEventListener('abort', () => { stopped = true; resolve('x'); }); });
+  const waits = [pool.run('slow', slow, first.signal), pool.run('slow', slow, second.signal)].map((run) => run.catch((error) => error.name));
+  first.abort(); await sleep(5); assert.equal(stopped, false);
+  second.abort(); assert.deepEqual(await Promise.all(waits), ['AbortError', 'AbortError']); assert.equal(stopped, true);
+  await sleep(5); assert.equal(pool.activeCount, 0);
+});
+
+test('error messages ignore numbers in links and never show server paths', () => {
+  const id = classifyMediaError('ERROR: [generic] 4290403: Unable to download webpage: HTTP Error 404: Not Found (https://example.com/v/403429)');
+  assert.equal(id.category, 'NOT_FOUND');
+  assert.equal(classifyMediaError('ERROR: [vimeo] 1: Unable to download: HTTP Error 429: Too Many', 'vimeo').category, 'RATE_LIMIT');
+  const raw = Object.assign(new Error('Command failed: C:\\Users\\me\\app\\node_modules\\bin\\yt-dlp.exe --cookies C:\\Users\\me\\cookies.txt https://x.example/a'), { stderr: 'ERROR: odd failure at C:\\Users\\me\\app\\x.py' });
+  const shown = classifyMediaError(raw).message;
+  assert.doesNotMatch(shown, /Users|cookies|yt-dlp\.exe/);
+  assert.doesNotMatch(withoutServerDetails('failed: /home/me/app/downloads/a.part'), /home/);
+  assert.equal(classifyMediaError({ stderr: 'ERROR: unable to write data: [Errno 28] No space left on device' }).category, 'DISK_FULL');
+  assert.equal(classifyMediaError(Object.assign(new Error('spawn yt-dlp ENOENT'), { code: 'ENOENT' })).category, 'ENGINE_MISSING');
+});
+
+test('additional private IPv6 ranges are refused', () => {
+  for (const address of ['fec0::1', '2001:0:4136:e378:8000:63bf:3fff:fdd2', '64:ff9b:1::a00:1']) assert.equal(isPrivateAddress(address), true, address);
+  assert.equal(isPrivateAddress('2001:4860:4860::8888'), false);
+});
+
+test('content security policy is strict in production only', () => {
+  const production = contentSecurityPolicy({ development: false, host: 'media.example.com' });
+  assert.match(production, /script-src 'self'(;|$)/); assert.doesNotMatch(production, /unsafe-eval/);
+  assert.match(production, /connect-src 'self' ws:\/\/media\.example\.com wss:\/\/media\.example\.com blob:/);
+  assert.doesNotMatch(contentSecurityPolicy({ development: false, host: "x; script-src *" }), /script-src \*/);
+  assert.match(contentSecurityPolicy({ development: true }), /unsafe-eval/);
+});
+
+test('the queue journal reads the newest state when it writes', async (t) => {
+  const directory = temporary('journal'); t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const journal = new DownloadJournal(path.join(directory, 'queue.json')); let reads = 0; const jobs: any[] = [];
+  for (let index = 0; index < 100; index++) { jobs.push({ jobId: String(index) }); journal.save(() => { reads++; return { version: 1, maxConcurrentDownloads: 2, jobs }; }); }
+  await journal.flush();
+  assert.equal(reads, 1, '100 changes are written once');
+  assert.equal(((await journal.load()) as any).jobs.length, 100);
+});
+
+test('each engine run gets a private cookie copy that is merged back safely', async (t) => {
+  const directory = temporary('lease'); t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const file = path.join(directory, 'cookies.txt'); const line = (value: string) => `.example.com\tTRUE\t/\tFALSE\t0\tsid\t${value}\n`;
+  const leases = new CookieLeases(file, path.join(directory, 'private'));
+  assert.deepEqual((await leases.lease()).args, [], 'no file, no option');
+  fs.writeFileSync(file, line('one'));
+  const [good, late, failed] = [await leases.lease(), await leases.lease(), await leases.lease()];
+  assert.notEqual(good.args[1], late.args[1]);
+  fs.writeFileSync(failed.args[1], ''); await failed.release(false);
+  assert.equal(fs.readFileSync(file, 'utf8'), line('one'), 'a stopped run cannot damage the saved file');
+  fs.writeFileSync(good.args[1], line('refreshed')); await good.release(true);
+  assert.equal(fs.readFileSync(file, 'utf8'), line('refreshed'));
+  fs.writeFileSync(late.args[1], line('older')); await late.release(true);
+  assert.equal(fs.readFileSync(file, 'utf8'), line('refreshed'), 'a file that changed meanwhile wins');
+  const removed = await leases.lease(); fs.rmSync(file); fs.writeFileSync(removed.args[1], line('back')); await removed.release(true);
+  assert.equal(fs.existsSync(file), false, 'cookies removed in Settings stay removed');
+  assert.deepEqual(fs.readdirSync(path.join(directory, 'private')), []);
+});
+
+test('stopping a tool also stops the processes it started', async () => {
+  const script = "const c=require('child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});console.log(c.pid);setInterval(()=>{},1000)";
+  const child = spawnTool(process.execPath, ['-e', script]);
+  const grandchild = await new Promise<number>((resolve) => child.stdout!.once('data', (chunk) => resolve(Number(String(chunk)))));
+  const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  assert.equal(alive(grandchild), true);
+  await stopProcessTree(child);
+  for (let index = 0; index < 40 && alive(grandchild); index++) await sleep(50);
+  assert.equal(alive(grandchild), false);
+  const controller = new AbortController(); setTimeout(() => controller.abort(), 100);
+  await assert.rejects(runTool(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { timeoutMs: 10_000, maxBytes: 1000, signal: controller.signal }), { name: 'AbortError' });
+  await assert.rejects(runTool(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { timeoutMs: 100, maxBytes: 1000 }), /timed out/);
+  await assert.rejects(runTool(process.execPath, ['-e', 'console.log("x".repeat(5000))'], { timeoutMs: 10_000, maxBytes: 1000 }), /more data/);
+});
+
+test('the egress proxy blocks redirects and DNS answers that lead to private addresses', async (t) => {
+  let hits = 0;
+  const internal = http.createServer((_req, res) => { hits++; res.end('internal'); });
+  await new Promise<void>((resolve) => internal.listen(0, '127.0.0.1', resolve));
+  const port = (internal.address() as net.AddressInfo).port;
+  const proxy = new EgressProxy(); const address = new URL(await proxy.start());
+  t.after(() => { proxy.stop(); internal.close(); });
+  const request = (target: string) => new Promise<number>((resolve, reject) => http.get({ host: address.hostname, port: address.port, path: target }, (res) => { res.resume(); resolve(res.statusCode!); }).on('error', reject));
+  const connect = (target: string) => new Promise<number>((resolve, reject) => { const req = http.request({ host: address.hostname, port: address.port, method: 'CONNECT', path: target }); req.on('connect', (res, socket) => { socket.destroy(); resolve(res.statusCode!); }); req.on('error', reject); req.end(); });
+  assert.equal(await request(`http://127.0.0.1:${port}/`), 403);
+  assert.equal(await connect(`127.0.0.1:${port}`), 403);
+  assert.equal(await connect(`[::1]:${port}`), 403);
+  assert.equal(await connect('localhost:443'), 403);
+  // A public name whose DNS answer is loopback is checked when the connection opens.
+  const rebinding = new EgressProxy((_host, _options, callback) => (callback as any)(Object.assign(new Error('private'), { code: 'EPRIVATEADDR' })));
+  const second = new URL(await rebinding.start()); t.after(() => rebinding.stop());
+  assert.equal(await new Promise<number>((resolve, reject) => http.get({ host: second.hostname, port: second.port, path: `http://media.example.com:${port}/` }, (res) => { res.resume(); resolve(res.statusCode!); }).on('error', reject)), 403);
+  assert.equal(hits, 0);
+  // Allowed connections work in both modes.
+  const open = new EgressProxy((_host, options, callback) => ((options as any).all ? (callback as any)(null, [{ address: '127.0.0.1', family: 4 }]) : (callback as any)(null, '127.0.0.1', 4)));
+  const third = new URL(await open.start()); t.after(() => open.stop());
+  assert.equal(await new Promise<number>((resolve, reject) => http.get({ host: third.hostname, port: third.port, path: `http://media.example.com:${port}/` }, (res) => { res.resume(); resolve(res.statusCode!); }).on('error', reject)), 200);
+  assert.equal(hits, 1);
+  assert.equal(needsEgressProxy('127.0.0.1', {}), false); assert.equal(needsEgressProxy('0.0.0.0', {}), true); assert.equal(needsEgressProxy('0.0.0.0', { HTTPS_PROXY: 'http://proxy:1' }), false);
+});
+
+test('conversion settings give files that play everywhere', (t) => {
+  assert.deepEqual(parseMediaProbe('Duration: 00:01:02.50, start\n  Stream #0:0: Video: mjpeg (attached pic)\n  Stream #0:1: Audio: aac (LC), 48000 Hz, mono, fltp'), { duration: 62.5, hasAudio: true, hasVideo: false, channels: 1 });
+  assert.equal(parseMediaProbe('Stream #0:0: Audio: ac3, 48000 Hz, 5.1(side), fltp').channels, 6);
+  assert.match(conversionErrorMessage('x: Invalid data found', { duration: 0, hasAudio: false, hasVideo: false, channels: 2 }, 'mp4'), /could not be read/);
+  const directory = temporary('convert'); t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const run = (args: string[]) => execFileSync(ffmpeg!, ['-y', '-nostdin', '-v', 'error', ...args], { windowsHide: true });
+  const describe = (file: string) => { try { execFileSync(ffmpeg!, ['-hide_banner', '-i', file], { stdio: 'pipe', windowsHide: true }); return ''; } catch (error: any) { return String(error.stderr); } };
+  const odd = path.join(directory, 'odd.mkv'); const mono = path.join(directory, 'mono.wav'); const portrait = path.join(directory, 'portrait.mkv');
+  run(['-f', 'lavfi', '-i', 'testsrc2=s=322x182:d=0.4:r=10', '-vf', 'crop=321:181:0:0:exact=1,format=yuv444p10le', '-c:v', 'ffv1', odd]);
+  run(['-f', 'lavfi', '-i', 'testsrc2=s=720x1280:d=0.2:r=10', '-c:v', 'ffv1', portrait]);
+  run(['-f', 'lavfi', '-i', 'sine=f=440:d=0.5:r=22050', '-ac', '1', mono]);
+  for (const format of ['mp4', 'mov', 'mkv']) {
+    const output = path.join(directory, `out.${format}`); run(['-i', odd, ...buildConversionArgs({ targetFormat: format }, { channels: 2 }), output]);
+    assert.match(describe(output), /yuv420p[(,].*320x180/, format);
+  }
+  const small = path.join(directory, 'small.mp4'); run(['-i', portrait, ...buildConversionArgs({ targetFormat: 'mp4', videoResolution: '360p' }, { channels: 2 }), small]);
+  assert.match(describe(small), /360x640/, 'the short side of a portrait video is capped');
+  for (const [format, bitrate] of [['ogg', '320k'], ['ogg', '128k'], ['opus', '320k'], ['mp3', '320k'], ['m4a', '320k']]) {
+    const output = path.join(directory, `mono-${bitrate}.${format}`); run(['-i', mono, ...buildConversionArgs({ targetFormat: format, audioBitrate: bitrate }, { channels: 1 }), output]);
+    assert.match(describe(output), /Audio:/, `${format} ${bitrate}`);
+  }
+  run(['-i', mono, ...getAudioEncoderArgs('ogg', '320k'), path.join(directory, 'studio.ogg')]);
+});
+
+test('server survives bad WebSocket frames, answers unknown API routes, and keeps file names', { timeout: 90_000 }, async (t) => {
+  const storage = temporary('regression');
+  const port = await new Promise<number>((resolve) => { const probe = net.createServer(); probe.listen(0, '127.0.0.1', () => { const { port: free } = probe.address() as net.AddressInfo; probe.close(() => resolve(free)); }); });
+  const environment = { ...process.env, PORT: String(port), HOST: '127.0.0.1', NODE_ENV: 'production', PULLIO_STORAGE_DIR: storage, PULLIO_COOKIES_FILE: path.join(storage, 'cookies.txt') };
+  const start = () => spawn(process.execPath, ['--import', 'tsx', 'server.ts'], { env: environment, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  const child = start(); let logs = ''; child.stdout.on('data', (chunk) => { logs += chunk; }); child.stderr.on('data', (chunk) => { logs += chunk; });
+  t.after(async () => { if (child.exitCode === null) await new Promise<void>((resolve) => { child.once('exit', () => resolve()); child.kill(); }); fs.rmSync(storage, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); });
+  const base = `http://127.0.0.1:${port}`; let ready = false;
+  for (let index = 0; index < 400 && !ready; index++) { ready = await fetch(`${base}/api/health`).then((response) => response.ok, () => false); if (!ready) await sleep(100); }
+  assert.ok(ready, logs);
+
+  const open = () => new Promise<WebSocket>((resolve, reject) => { const socket = new WebSocket(`ws://127.0.0.1:${port}`); socket.once('open', () => resolve(socket)); socket.once('error', reject); });
+  const noisy = await open(); noisy.on('error', () => {}); const closed = new Promise((resolve) => noisy.once('close', resolve));
+  noisy.send('{broken'); noisy.send('null'); noisy.send('x'.repeat(100_000)); await closed;
+  assert.equal((await fetch(`${base}/api/health`)).status, 200, 'an oversized frame must not end the server');
+  const socket = await open(); const answer = new Promise<any>((resolve) => socket.once('message', (data) => resolve(JSON.parse(String(data)))));
+  socket.send(JSON.stringify({ type: 'subscribe-convert', jobId: 'lost-in-restart' }));
+  assert.deepEqual(await answer, { type: 'convert-missing', jobId: 'lost-in-restart' }); socket.close();
+
+  const missing = await fetch(`${base}/api/unknown`); assert.equal(missing.status, 404); assert.match((await missing.json()).error, /does not exist/);
+  for (const secret of ['/server.cjs', '/server.cjs.map', '/package.json', '/cookies.txt']) assert.equal((await fetch(base + secret)).status, 404, secret);
+  const malformed = await fetch(`${base}/api/queue`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{bad' });
+  assert.equal(malformed.status, 400); assert.equal((await malformed.json()).error, 'The request body is not valid JSON.');
+  const page = await fetch(`${base}/api/health`); assert.equal(page.headers.get('x-powered-by'), null); assert.doesNotMatch(page.headers.get('content-security-policy')!, /unsafe-eval/);
+
+  const form = new FormData(); form.append('files', new Blob(['not audio'.repeat(100)]), 'ភាសាខ្មែរ 歌曲.wav');
+  const upload = await (await fetch(`${base}/api/convert/upload`, { method: 'POST', body: form })).json();
+  assert.equal(upload.files[0].originalName, 'ភាសាខ្មែរ 歌曲.wav');
+  const started = await (await fetch(`${base}/api/convert/process`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items: [{ uploadId: upload.files[0].uploadId, targetFormat: 'mp3' }] }) })).json();
+  let job: any; for (let index = 0; index < 100; index++) { job = (await (await fetch(`${base}/api/convert/status/${started.jobs[0].jobId}`)).json()).job; if (job.status === 'failed') break; await sleep(100); }
+  assert.equal(job.status, 'failed'); assert.doesNotMatch(job.error, /uploads|code \d/);
+
+  const second = start(); let output = ''; second.stderr.on('data', (chunk) => { output += chunk; });
+  assert.equal(await new Promise((resolve) => second.once('exit', resolve)), 1);
+  assert.match(output, /already in use/); assert.doesNotMatch(output, /\n\s+at /);
+});
