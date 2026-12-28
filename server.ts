@@ -667,7 +667,8 @@ const ALLOWED_UPLOAD_EXTS = new Set([
 ]);
 
 const DANGEROUS_UPLOAD_EXTS = new Set([
-  'exe', 'bat', 'cmd', 'sh', 'php', 'js', 'vbs', 'ps1', 'jar', 'pif', 'scr', 'html', 'htm', 'svg', 'dll', 'com', 'msi', 'reg'
+  // `.com` is absent on purpose: names like "song-site.com.mp3" are common, and the last extension decides the type.
+  'exe', 'bat', 'cmd', 'sh', 'php', 'js', 'vbs', 'ps1', 'jar', 'pif', 'scr', 'html', 'htm', 'svg', 'dll', 'msi', 'reg'
 ]);
 
 function isPermittedUploadFile(originalName: string): boolean {
@@ -1591,7 +1592,7 @@ async function startServer() {
             return {
               id: entryId || `track-${index}-${crypto.randomUUID().slice(0, 4)}`,
               title: entry.title || `Track ${index + 1}`,
-              thumbnail: thumbnail || "https://images.unsplash.com/photo-1470225620780-dba8ba36b745?auto=format&fit=crop&q=80&w=200",
+              thumbnail,
               duration: entry.duration || 0,
               ...(Number.isFinite(fileSizeBytes) && fileSizeBytes > 0 ? { filesize: fileSizeBytes } : {}),
               url: videoUrl
