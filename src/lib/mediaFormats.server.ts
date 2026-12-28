@@ -26,6 +26,36 @@ export function formatHasAudio(f: RawFormat): boolean | null {
   return null;
 }
 
+/** AAC sound plays everywhere MP4 does; Opus inside MP4 is silent in several players. Other sound stays the fallback. */
+export function preferMp4Audio(selector: string): string {
+  return selector.split('/').flatMap((choice) => (choice.endsWith('+bestaudio') ? [`${choice}[ext=m4a]`, choice] : [choice])).join('/');
+}
+
+/** "240p · 320×240 · 15 fps · avc1" becomes "240p", so a file name does not carry the whole menu label. */
+export function shortQuality(label: string | undefined): string {
+  const parts = String(label || '').split('·').map((part) => part.trim()).filter(Boolean);
+  if (parts.length < 2 || /^\d{3,4}p/i.test(parts[0])) return parts[0] || '';
+  const bitrate = parts.map((part) => part.match(/^\d+ ?kbps/i)?.[0]).find(Boolean);
+  return bitrate || parts[0];
+}
+
+/** Recognize a media file by its first bytes. */
+export function detectMediaFile(start: Buffer, isAudio: boolean): { extension: string; mime: string } {
+  const kind = isAudio ? 'audio' : 'video';
+  const text = start.toString('latin1', 0, 12);
+  if (start.length >= 4 && start.readUInt32BE(0) === 0x1a45dfa3) return { extension: 'webm', mime: `${kind}/webm` };
+  if (text.startsWith('OggS')) return { extension: 'ogg', mime: `${kind}/ogg` };
+  if (text.startsWith('fLaC')) return { extension: 'flac', mime: 'audio/flac' };
+  if (text.startsWith('RIFF') && text.endsWith('WAVE')) return { extension: 'wav', mime: 'audio/wav' };
+  if (text.startsWith('FLV')) return { extension: 'flv', mime: 'video/x-flv' };
+  if (text.startsWith('ID3')) return { extension: 'mp3', mime: 'audio/mpeg' };
+  if (start.length >= 2 && start[0] === 0xff && (start[1] & 0xe0) === 0xe0) {
+    return (start[1] & 0x06) === 0 ? { extension: 'aac', mime: 'audio/aac' } : { extension: 'mp3', mime: 'audio/mpeg' };
+  }
+  if (start[0] === 0x47 && (start.length <= 188 || start[188] === 0x47)) return { extension: 'ts', mime: 'video/mp2t' };
+  return isAudio ? { extension: 'm4a', mime: 'audio/mp4' } : { extension: 'mp4', mime: 'video/mp4' };
+}
+
 function isSelectable(f: RawFormat): boolean {
   if (f.ext === 'mhtml' || f.protocol === 'mhtml' || f.format_note === 'storyboard') return false;
   if (!FORMAT_ID_PATTERN.test(String(f.format_id || ''))) return false;

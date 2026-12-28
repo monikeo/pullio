@@ -24,6 +24,7 @@ import { downloadSubtitle, isValidSubtitleLanguage } from './src/lib/subtitles.s
 import { classifyMediaError, withoutServerDetails } from './src/lib/mediaErrors.server';
 import { extractMediaUrlFromText, normalizeMediaUrl } from './src/lib/mediaUrls';
 import { AnalysisPool, MediaSummary, isPlaylistUrl, parseFirstJson, platformArgs, summarizeMedia } from './src/lib/analysis.server';
+import { detectMediaFile, preferMp4Audio, shortQuality } from './src/lib/mediaFormats.server';
 import { AUDIO_TARGETS, MediaProbe, buildConversionArgs, conversionErrorMessage, lowerPriority, parseMediaProbe } from './src/lib/conversion.server';
 import { CookieLeases } from './src/lib/cookieLease.server';
 import { EgressProxy, needsEgressProxy } from './src/lib/egressProxy.server';
@@ -1019,7 +1020,7 @@ function makeDownloadFileName(job: DownloadJob, extension: string): string {
     title: job.title,
     platform: job.provider,
     date: new Date().toISOString().slice(0, 10),
-    quality: job.filenameQuality || inferredQuality,
+    quality: shortQuality(job.filenameQuality) || inferredQuality,
     ext: extension.replace(/^\./, "").toLowerCase(),
   };
   const expanded = job.filenameTemplate.replace(/\{(title|platform|date|quality|ext)\}/g, (_match, token: string) => values[token]);
@@ -1902,7 +1903,7 @@ async function startServer() {
 
       const isAudio = type === 'audio' || isAudioFormatToken(itag);
       // Streaming to stdout cannot merge separate video and audio tracks, so prefer single-file formats.
-      const formatArg = isAudio ? 'bestaudio/best' : (/^yt:(video|raw):/.test(itag) ? getYtDlpFormatArg(itag, 'video') : 'best[vcodec!=none][acodec!=none]/best');
+      const formatArg = isAudio ? 'bestaudio[ext=m4a]/bestaudio/best' : (/^yt:(video|raw):/.test(itag) ? getYtDlpFormatArg(itag, 'video') : 'best[vcodec!=none][acodec!=none]/best');
       const run = await prepareEngineRun(targetUrl);
       if (res.writableEnded || res.destroyed) { await run.release(false); return release(); }
       const args = ["--no-playlist", "--playlist-items", "1", "--no-warnings", "--no-part", ...run.args, "-f", formatArg, "-o", "-", "--", targetUrl];
@@ -1911,11 +1912,13 @@ async function startServer() {
       let sentBytes = 0;
       // yt-dlp writes progress to stderr when streaming; it must be drained or the pipe fills and stalls.
       child.stderr!.on('data', (chunk) => { stderr = (stderr + chunk.toString()).slice(-8000); });
-      child.stdout!.once('data', () => {
+      child.stdout!.once('data', (start: Buffer) => {
         if (res.headersSent) return;
+        // The site decides the file type, so name the file after what actually arrives.
+        const { extension, mime } = detectMediaFile(start, isAudio);
         res.status(200);
-        res.header("Content-Disposition", `attachment; filename="stream_${Date.now()}.${isAudio ? 'm4a' : 'mp4'}"`);
-        res.header("Content-Type", isAudio ? "audio/mp4" : "video/mp4");
+        res.header("Content-Disposition", `attachment; filename="stream_${Date.now()}.${extension}"`);
+        res.header("Content-Type", mime);
         res.header("Cache-Control", "no-store");
       });
       child.stdout!.on('data', (chunk: Buffer) => { sentBytes += chunk.length; });
@@ -1932,7 +1935,10 @@ async function startServer() {
         if (res.destroyed) return;
         // Cut the connection on a failure midway, so the browser reports a broken download instead of saving half a file.
         if (sentBytes > 0 || res.headersSent) { if (code === 0) res.end(); else res.destroy(); return; }
-        const classified = code === 0 ? { message: 'The source returned no media data.', category: 'UNKNOWN' } : classifyMediaError(stderr, detectProviderFromUrl(targetUrl));
+        const classified = code === 0 ? { message: 'The source returned no media data.', category: 'UNKNOWN' }
+          : !isAudio && /requested format is not available/i.test(stderr)
+            ? { message: 'This media has no single file with both picture and sound, so it cannot be streamed directly. Add it to the downloads instead, and Pullio joins the two parts.', category: 'FORMAT_UNAVAILABLE' }
+            : classifyMediaError(stderr, detectProviderFromUrl(targetUrl));
         res.status(502).json({ error: classified.message, category: classified.category });
       });
     } catch (err: any) {
@@ -2820,7 +2826,7 @@ async function processDownloadJob(jobId: string) {
     if (!demo) run = await prepareEngineRun(job.url);
     if (jobQueue.get(jobId) !== job || job.status !== 'downloading' || shuttingDown) return;
     await runDownloadWorker(job, {
-      directory: DOWNLOADS_DIR, executable: YT_DLP_PATH, format: getYtDlpFormatArg(job.itag, job.type),
+      directory: DOWNLOADS_DIR, executable: YT_DLP_PATH, format: job.type === 'video' && job.targetContainer === 'mp4' ? preferMp4Audio(getYtDlpFormatArg(job.itag, job.type)) : getYtDlpFormatArg(job.itag, job.type),
       runtimeArgs: run.args, ffmpeg: ffmpegPath || '', ffmpegDirectory: FFMPEG_DIR,
       demo, processes: activeChildProcesses,
       current: () => jobQueue.get(jobId) === job && job.status === 'downloading' && !shuttingDown,

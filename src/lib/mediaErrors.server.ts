@@ -225,7 +225,7 @@ export function classifyMediaError(rawError: string | Error | any, provider = 'g
   if (prose.includes('requested format is not available') || prose.includes('format not available')) {
     return {
       category: 'FORMAT_UNAVAILABLE',
-      message: 'The requested resolution stream was not provided by the host. Auto-retrying with best standard stream...',
+      message: 'The site does not offer this quality for this media anymore. Analyze the link again and choose another quality.',
       retryable: true,
       suggestedFallback: 'best',
     };

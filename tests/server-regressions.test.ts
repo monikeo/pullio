@@ -16,7 +16,7 @@ import { DownloadJournal } from '../src/lib/downloadJournal.server';
 import { describeEngineFailure } from '../src/lib/downloadWorker.server';
 import { EgressProxy, needsEgressProxy } from '../src/lib/egressProxy.server';
 import { classifyMediaError, withoutServerDetails } from '../src/lib/mediaErrors.server';
-import { buildMediaFormatList } from '../src/lib/mediaFormats.server';
+import { buildMediaFormatList, detectMediaFile, preferMp4Audio, shortQuality } from '../src/lib/mediaFormats.server';
 import { isPrivateAddress } from '../src/lib/netSafety.server';
 import { removeStaleToolFolders, removeToolFolder, runTool, spawnTool, stopProcessTree } from '../src/lib/processes.server';
 import { contentSecurityPolicy } from '../src/lib/staticFiles.server';
@@ -36,6 +36,22 @@ test('an engine that dies without a reason gets a clear message, not its last lo
   assert.match(silent, /^The download engine stopped before it finished/);
   assert.match(classifyMediaError(describeEngineFailure('WARNING: x\nERROR: [generic] Odd problem')).message, /Odd problem/);
   assert.equal(classifyMediaError(describeEngineFailure('[PYI-1:ERROR] fwrite: No space left on device')).category, 'DISK_FULL');
+});
+
+test('MP4 downloads prefer sound that phones and Windows can play', () => {
+  assert.equal(preferMp4Audio('yt1+bestaudio/yt1'), 'yt1+bestaudio[ext=m4a]/yt1+bestaudio/yt1');
+  assert.equal(preferMp4Audio('bestvideo*+bestaudio/best'), 'bestvideo*+bestaudio[ext=m4a]/bestvideo*+bestaudio/best');
+  assert.equal(preferMp4Audio('bestvideo[ext=mp4]+bestaudio[ext=m4a]/best'), 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best');
+});
+
+test('file names get a short quality, and streams are named after their real type', () => {
+  for (const [label, short] of [['240p · 320×240 · 15 fps · avc1 ·', '240p'], ['MP3 · 320 kbps target', '320 kbps'], ['130 kbps · mp4a · M4A', '130 kbps'], ['1080p Full HD', '1080p Full HD'], ['audio-320', 'audio-320'], ['', ''], [undefined, '']] as const) assert.equal(shortQuality(label), short);
+  const start = (hex: string) => Buffer.from(hex, 'hex');
+  assert.deepEqual(detectMediaFile(start('1a45dfa3010000'), true), { extension: 'webm', mime: 'audio/webm' });
+  assert.deepEqual(detectMediaFile(start('00000018667479706d703432'), true), { extension: 'm4a', mime: 'audio/mp4' });
+  assert.deepEqual(detectMediaFile(start('00000018667479706d703432'), false), { extension: 'mp4', mime: 'video/mp4' });
+  assert.equal(detectMediaFile(start('4944330300'), true).mime, 'audio/mpeg'); assert.equal(detectMediaFile(start('4f67675300'), true).extension, 'ogg');
+  assert.equal(detectMediaFile(Buffer.alloc(0), false).extension, 'mp4');
 });
 
 test('posts with several videos use the first JSON document', () => {
