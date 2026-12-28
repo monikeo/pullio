@@ -1,0 +1,14 @@
+# Keep private and machine-specific files out of container images.
+.git
+.env*
+!.env.example
+cookies*.txt
+*cookie*.txt
+node_modules
+dist
+downloads
+uploads
+converted
+pullio-data
+scratch
+*.log
