@@ -74,7 +74,8 @@ MP3 supports 128/192/320 kbps, M4A and raw AAC/ADTS 128/256 kbps, OGG 192/320 kb
 Phones and portrait tablets use bottom navigation that hides during deliberate downward scrolling and returns on upward scrolling, focus, or reaching the page ends. Resizing or completing link analysis reveals navigation again. Footer platform and tool sections collapse on phones and stay expanded on larger screens. Motion respects the operating system’s reduced-motion preference.
 
 - **Node.js**: `v22.0.0` or higher (Node 22+ required for yt-dlp internal JavaScript execution and challenge solving).
-- **Operating System**: Windows 10/11, Linux (Ubuntu 20.04+, Debian 11+, Arch, Alpine), or macOS (Apple Silicon / Intel).
+- **Operating System**: Windows 10/11, Linux, or macOS (Apple Silicon / Intel).
+- **Python 3.11 or newer as `python3`** (Linux and macOS only): yt-dlp runs with it and refuses older versions. Debian 12, Ubuntu 24.04 and newer include it. Debian 11, Ubuntu 22.04 and the `python3` that comes with macOS are too old, so install a newer one there. On Windows the engine needs no Python, but `npm install` still looks for one; without Python, set `YOUTUBE_DL_SKIP_PYTHON_CHECK=1` first.
 - **Disk Space**: 500 MB for repository dependencies and bundled binaries. Temporary scratch space recommended for active downloads.
 - **Memory**: Minimum 1 GB RAM (2 GB+ recommended for concurrent FFmpeg transcoding jobs).
 
@@ -397,7 +398,7 @@ pm2 logs pullio-downloader
 Create a `Dockerfile`:
 
 ```dockerfile
-FROM node:22-bullseye-slim
+FROM node:22-bookworm-slim
 
 WORKDIR /app
 

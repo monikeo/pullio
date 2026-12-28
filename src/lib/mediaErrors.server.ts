@@ -53,6 +53,11 @@ export function classifyMediaError(rawError: string | Error | any, provider = 'g
     ? `Sign in to ${name} in your browser, export its cookies, and save them in Settings for ${cookieDomain}.`
     : 'Sign in to the site in your browser, export its cookies, and save them in Settings.';
 
+  // On Linux and macOS yt-dlp runs with the system's Python and refuses to start with an old one.
+  if (/unsupported version of python|env: .?python3.?: no such file/.test(str)) {
+    return { category: 'ENGINE_MISSING', message: 'The download engine (yt-dlp) needs Python 3.11 or newer on the server. Install it as python3, then retry.', retryable: false };
+  }
+
   if (/no space left on device|errno 28|disk full|not enough space on the disk/.test(str)) {
     return { category: 'DISK_FULL', message: 'The server ran out of disk space. Clear finished transfers or free some space, then retry.', retryable: false };
   }

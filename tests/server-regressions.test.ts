@@ -38,6 +38,13 @@ test('an engine that dies without a reason gets a clear message, not its last lo
   assert.equal(classifyMediaError(describeEngineFailure('[PYI-1:ERROR] fwrite: No space left on device')).category, 'DISK_FULL');
 });
 
+test('a server with an old Python, or none, is told what to install', () => {
+  for (const stderr of ['ImportError: You are using an unsupported version of Python. Only Python versions 3.11 and above are supported by yt-dlp', "/usr/bin/env: ‘python3’: No such file or directory", 'env: python3: No such file or directory']) {
+    const error = classifyMediaError(Object.assign(new Error('The tool exited with code 1.'), { stderr, code: 1 }), 'youtube');
+    assert.equal(error.category, 'ENGINE_MISSING'); assert.match(error.message, /Python 3\.11 or newer/);
+  }
+});
+
 test('MP4 downloads prefer sound that phones and Windows can play', () => {
   assert.equal(preferMp4Audio('yt1+bestaudio/yt1'), 'yt1+bestaudio[ext=m4a]/yt1+bestaudio/yt1');
   assert.equal(preferMp4Audio('bestvideo*+bestaudio/best'), 'bestvideo*+bestaudio[ext=m4a]/bestvideo*+bestaudio/best');
