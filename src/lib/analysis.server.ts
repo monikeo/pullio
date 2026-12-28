@@ -39,6 +39,12 @@ export function isPlaylistUrl(value: string): boolean {
   return path.split('/').some((segment) => ['playlist', 'playlists', 'album', 'albums', 'showcase'].includes(segment)) || url.searchParams.has('list');
 }
 
+/** Extra yt-dlp options a platform needs to serve its files. */
+export function platformArgs(provider: string): string[] {
+  // Bilibili's file servers refuse requests for a whole file at once; browsers always ask for byte ranges.
+  return provider === 'bilibili' ? ['--http-chunk-size', '10M'] : [];
+}
+
 /** First JSON document in yt-dlp output; posts with several videos print one document per line. */
 export function parseFirstJson(stdout: string): any {
   const text = stdout.trim();

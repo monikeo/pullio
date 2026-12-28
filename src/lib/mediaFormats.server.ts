@@ -85,6 +85,9 @@ export function buildMediaFormatList(info: any) {
       return bitrate || (Number(b.quality) || 0) - (Number(a.quality) || 0);
     });
 
+  // The site listed every stream and none has sound, for example a silent Instagram reel.
+  const silent = rawFormats.length > 0 && rawFormats.every((f) => formatHasAudio(f) === false);
+
   for (const f of rawFormats) {
     const formatId = String(f.format_id);
     const hasVideo = formatHasVideo(f);
@@ -109,8 +112,8 @@ export function buildMediaFormatList(info: any) {
       // Known audio: download as-is. No audio: merge the best audio track. Unknown: merge with a
       // fallback to the stream itself (`ID+bestaudio/ID`), which is safe either way.
       videoFormats.push({
-        itag: hasAudio === true ? `yt:video:${formatId}` : `yt:merge:${formatId}`,
-        quality: hasAudio === true ? `${quality} · audio included` : hasAudio === false ? `${quality} · merge best audio` : `${quality} · best available audio`,
+        itag: hasAudio === true || silent ? `yt:video:${formatId}` : `yt:merge:${formatId}`,
+        quality: hasAudio === true ? `${quality} · audio included` : silent ? `${quality} · no sound` : hasAudio === false ? `${quality} · merge best audio` : `${quality} · best available audio`,
         type: 'video',
         fps,
         width,
@@ -123,7 +126,7 @@ export function buildMediaFormatList(info: any) {
         resRank,
       });
 
-      if (hasAudio === false) {
+      if (hasAudio === false && !silent) {
         videoOnlyFormats.push({
           itag: `yt:raw:${formatId}`,
           quality: `${quality} · video only`,
@@ -171,6 +174,7 @@ export function buildMediaFormatList(info: any) {
 
   const byQuality = (a: any, b: any) => (b.resRank || 0) - (a.resRank || 0) || (b.fps || 0) - (a.fps || 0) || (b.bitrate || 0) - (a.bitrate || 0);
   videoFormats.sort(byQuality);
+  if (silent) return videoFormats;
   videoOnlyFormats.sort(byQuality);
   audioFormats.sort((a, b) => (b.resRank || 0) - (a.resRank || 0));
 

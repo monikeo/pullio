@@ -57,6 +57,10 @@ export function classifyMediaError(rawError: string | Error | any, provider = 'g
     return { category: 'DISK_FULL', message: 'The server ran out of disk space. Clear finished transfers or free some space, then retry.', retryable: false };
   }
 
+  if (/unable to obtain file audio codec|does not contain an audio stream/.test(str)) {
+    return { category: 'FORMAT_UNAVAILABLE', message: 'This video has no sound, so there is no audio to save. Download the video instead.', retryable: false };
+  }
+
   if (platform === 'bilibili' && (httpStatus(412) || str.includes('precondition failed'))) {
     return {
       category: 'AUTH_REQUIRED',

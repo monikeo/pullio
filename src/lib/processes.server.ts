@@ -1,15 +1,59 @@
 import { ChildProcess, SpawnOptions, execFile, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 // Every yt-dlp and FFmpeg process starts here, so shutdown can stop all of them.
 const liveChildren = new Set<ChildProcess>();
 
-/** Spawn a media tool. On POSIX it leads its own process group so its helpers can be stopped with it. */
-export function spawnTool(file: string, args: string[], options: SpawnOptions = {}): ChildProcess {
-  const child = spawn(file, args, { windowsHide: true, detached: process.platform !== 'win32', ...options });
+const TEMP_PREFIX = 'pullio-engine-';
+let tempRoot = '';
+
+/** The packaged yt-dlp unpacks about 30 MB at every start and leaves it behind when it is stopped. */
+function createToolTemp(): string {
+  // The process ID in the name lets a later start recognize folders whose server is gone.
+  if (!tempRoot || !fs.existsSync(tempRoot)) tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), `${TEMP_PREFIX}${process.pid}-`));
+  const directory = path.join(tempRoot, crypto.randomUUID());
+  fs.mkdirSync(directory, { mode: 0o700 });
+  return directory;
+}
+
+/** Remove temporary folders of servers that crashed or were killed. */
+export async function removeStaleToolFolders(): Promise<void> {
+  const names = await fs.promises.readdir(os.tmpdir()).catch(() => [] as string[]);
+  await Promise.all(names.map(async (name) => {
+    const owner = Number(name.match(new RegExp(`^${TEMP_PREFIX}(\\d+)-`))?.[1]);
+    if (!owner || owner === process.pid) return;
+    try { process.kill(owner, 0); return; } catch (error: any) { if (error?.code === 'EPERM') return; }
+    await fs.promises.rm(path.join(os.tmpdir(), name), { recursive: true, force: true }).catch(() => {});
+  }));
+}
+
+/** Remove this server's own temporary folder at exit. */
+export function removeToolFolder() {
+  if (tempRoot) { try { fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); } catch {} }
+}
+
+/**
+ * Spawn a media tool. On POSIX it leads its own process group so its helpers can be stopped with it.
+ * yt-dlp also gets a temporary folder of its own that is deleted however the run ends.
+ */
+export function spawnTool(file: string, args: string[], { ownTemp = /^yt-dlp/i.test(path.basename(file)), ...options }: SpawnOptions & { ownTemp?: boolean } = {}): ChildProcess {
+  let temp = '';
+  if (ownTemp) { try { temp = createToolTemp(); } catch {} }
+  const environment = temp ? { env: { ...process.env, ...options.env, TEMP: temp, TMP: temp, TMPDIR: temp } } : {};
+  const child = spawn(file, args, { windowsHide: true, detached: process.platform !== 'win32', ...options, ...environment });
   liveChildren.add(child);
-  const forget = () => liveChildren.delete(child);
-  child.once('close', forget);
-  child.once('error', forget);
+  let finished = false;
+  const finish = () => {
+    if (finished) return;
+    finished = true; liveChildren.delete(child);
+    // Windows can hold the unpacked libraries for a moment after the process ends.
+    if (temp) void fs.promises.rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }).catch(() => {});
+  };
+  child.once('close', finish);
+  child.once('error', finish);
   return child;
 }
 

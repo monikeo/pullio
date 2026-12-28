@@ -8,15 +8,16 @@ import os from 'node:os';
 import path from 'node:path';
 import ffmpeg from 'ffmpeg-static';
 import { WebSocket } from 'ws';
-import { AnalysisPool, isPlaylistUrl, parseFirstJson, summarizeMedia } from '../src/lib/analysis.server';
+import { AnalysisPool, isPlaylistUrl, parseFirstJson, platformArgs, summarizeMedia } from '../src/lib/analysis.server';
 import { getAudioEncoderArgs } from '../src/lib/audioEnhancement';
 import { buildConversionArgs, conversionErrorMessage, parseMediaProbe } from '../src/lib/conversion.server';
 import { CookieLeases } from '../src/lib/cookieLease.server';
 import { DownloadJournal } from '../src/lib/downloadJournal.server';
 import { EgressProxy, needsEgressProxy } from '../src/lib/egressProxy.server';
 import { classifyMediaError, withoutServerDetails } from '../src/lib/mediaErrors.server';
+import { buildMediaFormatList } from '../src/lib/mediaFormats.server';
 import { isPrivateAddress } from '../src/lib/netSafety.server';
-import { runTool, spawnTool, stopProcessTree } from '../src/lib/processes.server';
+import { removeStaleToolFolders, removeToolFolder, runTool, spawnTool, stopProcessTree } from '../src/lib/processes.server';
 import { contentSecurityPolicy } from '../src/lib/staticFiles.server';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -55,6 +56,19 @@ test('analysis pool limits, shares, caches, and cancels work', async () => {
   first.abort(); await sleep(5); assert.equal(stopped, false);
   second.abort(); assert.deepEqual(await Promise.all(waits), ['AbortError', 'AbortError']); assert.equal(stopped, true);
   await sleep(5); assert.equal(pool.activeCount, 0);
+});
+
+test('silent media offers video only, and asking for its sound explains why it failed', () => {
+  const formats = ['a', 'b'].map((id, index) => ({ format_id: id, ext: 'mp4', vcodec: 'avc1', acodec: 'none', width: 720, height: 1280 - index * 200, tbr: 500 - index * 100 }));
+  const silent = buildMediaFormatList({ formats });
+  assert.equal(silent.length, 2);
+  for (const format of silent) { assert.match(format.quality, /no sound/); assert.match(format.itag, /^yt:video:/); }
+  const withSound = buildMediaFormatList({ formats: [...formats, { format_id: 'c', ext: 'm4a', vcodec: 'none', acodec: 'mp4a', abr: 128 }] });
+  assert.ok(withSound.some((format) => format.type === 'audio')); assert.ok(withSound.some((format) => /merge best audio/.test(format.quality)));
+  // Facebook does not report codecs for some streams, so sound stays possible there.
+  assert.ok(buildMediaFormatList({ formats: [...formats, { format_id: 'sd', ext: 'mp4', video_ext: 'mp4' }] }).some((format) => format.type === 'audio'));
+  assert.match(classifyMediaError('ERROR: Postprocessing: WARNING: unable to obtain file audio codec with ffprobe').message, /no sound/);
+  assert.deepEqual(platformArgs('bilibili'), ['--http-chunk-size', '10M']); assert.deepEqual(platformArgs('youtube'), []);
 });
 
 test('error messages ignore numbers in links and never show server paths', () => {
@@ -108,6 +122,20 @@ test('each engine run gets a private cookie copy that is merged back safely', as
   const removed = await leases.lease(); fs.rmSync(file); fs.writeFileSync(removed.args[1], line('back')); await removed.release(true);
   assert.equal(fs.existsSync(file), false, 'cookies removed in Settings stay removed');
   assert.deepEqual(fs.readdirSync(path.join(directory, 'private')), []);
+});
+
+test('files a tool unpacks are removed even when it is stopped', async () => {
+  const child = spawnTool(process.execPath, ['-e', "const f=require('os').tmpdir();require('fs').writeFileSync(f+'/unpacked.dll','x');console.log(f);setInterval(()=>{},1000)"], { ownTemp: true });
+  const folder = await new Promise<string>((resolve) => child.stdout!.once('data', (chunk) => resolve(String(chunk).trim())));
+  assert.match(folder, /pullio-engine-/); assert.equal(fs.existsSync(path.join(folder, 'unpacked.dll')), true);
+  await stopProcessTree(child);
+  for (let index = 0; index < 60 && fs.existsSync(folder); index++) await sleep(50);
+  assert.equal(fs.existsSync(folder), false);
+  // A folder whose server no longer runs is removed at the next start; a running server's folder stays.
+  const stale = path.join(os.tmpdir(), 'pullio-engine-999999999-test'); fs.mkdirSync(stale, { recursive: true });
+  await removeStaleToolFolders();
+  assert.equal(fs.existsSync(stale), false); assert.equal(fs.existsSync(path.dirname(folder)), true);
+  removeToolFolder(); assert.equal(fs.existsSync(path.dirname(folder)), false);
 });
 
 test('stopping a tool also stops the processes it started', async () => {

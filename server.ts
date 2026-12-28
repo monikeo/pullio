@@ -23,11 +23,11 @@ import { MediaEngine } from './src/lib/engine.server';
 import { downloadSubtitle, isValidSubtitleLanguage } from './src/lib/subtitles.server';
 import { classifyMediaError, withoutServerDetails } from './src/lib/mediaErrors.server';
 import { extractMediaUrlFromText, normalizeMediaUrl } from './src/lib/mediaUrls';
-import { AnalysisPool, MediaSummary, isPlaylistUrl, parseFirstJson, summarizeMedia } from './src/lib/analysis.server';
+import { AnalysisPool, MediaSummary, isPlaylistUrl, parseFirstJson, platformArgs, summarizeMedia } from './src/lib/analysis.server';
 import { AUDIO_TARGETS, MediaProbe, buildConversionArgs, conversionErrorMessage, lowerPriority, parseMediaProbe } from './src/lib/conversion.server';
 import { CookieLeases } from './src/lib/cookieLease.server';
 import { EgressProxy, needsEgressProxy } from './src/lib/egressProxy.server';
-import { isAbortError, runTool, spawnTool, stopAllProcesses, stopProcessTree } from './src/lib/processes.server';
+import { isAbortError, removeStaleToolFolders, removeToolFolder, runTool, spawnTool, stopAllProcesses, stopProcessTree } from './src/lib/processes.server';
 import { contentSecurityPolicy, createClientHandler } from './src/lib/staticFiles.server';
 
 // Optional settings from .env; variables that are already set keep their value.
@@ -332,8 +332,8 @@ function getCookiesSummary() {
 interface EngineRun { args: string[]; release: (succeeded: boolean) => Promise<void> }
 
 /** Use yt-dlp's native extractor defaults and a supported JS runtime for YouTube challenges. */
-async function prepareEngineRun(): Promise<EngineRun> {
-  const args: string[] = [];
+async function prepareEngineRun(url: string): Promise<EngineRun> {
+  const args = platformArgs(detectProviderFromUrl(url));
   const nodeMajorVersion = Number(process.versions.node.split(".")[0]);
 
   // yt-dlp requires Node 22+ for its YouTube EJS challenge solver. Pass the
@@ -357,7 +357,7 @@ const playlistPool = new AnalysisPool<{ playlist: any } | { single: MediaSummary
 /** Run yt-dlp in a read-only mode and return its first JSON document, retrying network failures over IPv4 once. */
 async function readEngineJson(url: string, args: string[], limits: { timeoutMs: number; maxBytes: number }, signal: AbortSignal, retry = 0): Promise<any> {
   await mediaEngine.waitForIdle();
-  const run = await prepareEngineRun();
+  const run = await prepareEngineRun(url);
   let succeeded = false;
   try {
     const { stdout } = await runTool(YT_DLP_PATH, [
@@ -1191,7 +1191,7 @@ const MAX_WAITING_CONVERSIONS = 200;
 const MAX_SOCKETS = 200;
 
 async function startServer() {
-  await Promise.all([recoverDownloadQueue(), cookieLeases.cleanUp()]);
+  await Promise.all([recoverDownloadQueue(), cookieLeases.cleanUp(), removeStaleToolFolders()]);
   if (needsEgressProxy(HOST)) await egressProxy.start();
   const app = express();
   app.disable('x-powered-by');
@@ -1513,7 +1513,7 @@ async function startServer() {
     try {
       const { url } = await prepareMediaUrl(req.query.url);
       provider = detectProviderFromUrl(url);
-      const run = await prepareEngineRun();
+      const run = await prepareEngineRun(url);
       let file: string; let succeeded = false;
       try {
         file = await downloadSubtitle({
@@ -1902,7 +1902,7 @@ async function startServer() {
       const isAudio = type === 'audio' || isAudioFormatToken(itag);
       // Streaming to stdout cannot merge separate video and audio tracks, so prefer single-file formats.
       const formatArg = isAudio ? 'bestaudio/best' : (/^yt:(video|raw):/.test(itag) ? getYtDlpFormatArg(itag, 'video') : 'best[vcodec!=none][acodec!=none]/best');
-      const run = await prepareEngineRun();
+      const run = await prepareEngineRun(targetUrl);
       if (res.writableEnded || res.destroyed) { await run.release(false); return release(); }
       const args = ["--no-playlist", "--playlist-items", "1", "--no-warnings", "--no-part", ...run.args, "-f", formatArg, "-o", "-", "--", targetUrl];
       const child = spawnTool(YT_DLP_PATH, args);
@@ -2689,7 +2689,7 @@ async function startServer() {
     await stopAllProcesses();
     await Promise.allSettled(activeDownloadWorkers.values());
     await downloadJournal.flush();
-    egressProxy.stop(); server.close(); wss.close(); process.exit(0);
+    egressProxy.stop(); server.close(); wss.close(); removeToolFolder(); process.exit(0);
   };
   // SIGHUP also covers closing the console window on Windows.
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.once(signal, () => void shutdown());
@@ -2816,7 +2816,7 @@ async function processDownloadJob(jobId: string) {
   let run: EngineRun = { args: [], release: async () => {} };
   try {
     const demo = isDemoUrl(job.url);
-    if (!demo) run = await prepareEngineRun();
+    if (!demo) run = await prepareEngineRun(job.url);
     if (jobQueue.get(jobId) !== job || job.status !== 'downloading' || shuttingDown) return;
     await runDownloadWorker(job, {
       directory: DOWNLOADS_DIR, executable: YT_DLP_PATH, format: getYtDlpFormatArg(job.itag, job.type),
