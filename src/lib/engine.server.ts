@@ -17,6 +17,18 @@ async function run(file: string, args: string[], timeout: number): Promise<{ std
   }
 }
 
+const LATEST_RELEASE_PAGE = 'https://github.com/yt-dlp/yt-dlp/releases/latest';
+
+/** GitHub's release page forwards to the newest version. It is not covered by the hourly API limit. */
+async function findLatestRelease(): Promise<string | null> {
+  try {
+    const response = await fetch(LATEST_RELEASE_PAGE, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(20_000) });
+    return response.headers.get('location')?.match(/^https:\/\/github\.com\/yt-dlp\/yt-dlp\/releases\/tag\/(\d{4}\.\d{2}\.\d{2}(?:\.\d{1,6})?)$/)?.[1] || null;
+  } catch {
+    return null;
+  }
+}
+
 /** Tracks the bundled yt-dlp and FFmpeg binaries and performs in-place yt-dlp updates. */
 export class MediaEngine {
   private ytDlpVersion: Promise<string | null> | null = null;
@@ -24,12 +36,12 @@ export class MediaEngine {
   private updating: Promise<EngineStatus['lastUpdate']> | null = null;
   private lastUpdate: EngineStatus['lastUpdate'] = null;
 
-  constructor(readonly ytDlpPath: string, readonly ffmpegPath: string | null) {}
+  constructor(readonly ytDlpPath: string, readonly ffmpegPath: string | null, private tools = { run, findLatestRelease }) {}
 
   getYtDlpVersion(): Promise<string | null> {
     if (!this.ytDlpVersion) {
       this.ytDlpVersion = fs.existsSync(this.ytDlpPath)
-        ? run(this.ytDlpPath, ['--version'], 20_000).then(({ stdout, code }) => (code === 0 && /^\d{4}\.\d{2}\.\d{2}/.test(stdout.trim()) ? stdout.trim().split(/\s+/)[0] : null))
+        ? this.tools.run(this.ytDlpPath, ['--version'], 20_000).then(({ stdout, code }) => (code === 0 && /^\d{4}\.\d{2}\.\d{2}/.test(stdout.trim()) ? stdout.trim().split(/\s+/)[0] : null))
         : Promise.resolve(null);
       // Retry discovery later if the first probe failed.
       void this.ytDlpVersion.then((version) => { if (!version) this.ytDlpVersion = null; });
@@ -40,7 +52,7 @@ export class MediaEngine {
   getFfmpegVersion(): Promise<string | null> {
     if (!this.ffmpegVersion) {
       this.ffmpegVersion = this.ffmpegPath && fs.existsSync(this.ffmpegPath)
-        ? run(this.ffmpegPath, ['-hide_banner', '-version'], 20_000).then(({ stdout }) => stdout.match(/ffmpeg version (\S+)/)?.[1] || null)
+        ? this.tools.run(this.ffmpegPath, ['-hide_banner', '-version'], 20_000).then(({ stdout }) => stdout.match(/ffmpeg version (\S+)/)?.[1] || null)
         : Promise.resolve(null);
     }
     return this.ffmpegVersion;
@@ -80,7 +92,15 @@ export class MediaEngine {
     if (this.updating) return this.updating;
     this.updating = (async () => {
       const from = await this.getYtDlpVersion();
-      const { stdout, stderr, code } = await run(this.ytDlpPath, ['--update-to', 'stable', '--no-warnings'], 180_000);
+      let result = await this.tools.run(this.ytDlpPath, ['--update-to', 'stable', '--no-warnings'], 180_000);
+      // GitHub answers 60 anonymous version lookups an hour per address. Naming the version needs none.
+      const limited = result.code !== 0 && /rate limit|too many requests|HTTP Error 429/i.test(`${result.stdout}\n${result.stderr}`);
+      if (limited) {
+        const latest = await this.tools.findLatestRelease();
+        if (latest && latest === from) result = { stdout: `yt-dlp is up to date (${latest})`, stderr: '', code: 0 };
+        else if (latest) result = await this.tools.run(this.ytDlpPath, ['--update-to', `stable@${latest}`, '--no-warnings'], 180_000);
+      }
+      const { stdout, stderr, code } = result;
       this.ytDlpVersion = null;
       const to = await this.getYtDlpVersion();
       const output = `${stdout}\n${stderr}`;
@@ -91,7 +111,9 @@ export class MediaEngine {
           ? 'The engine could not be replaced. Make sure the server can write to node_modules/youtube-dl-exec/bin, then retry.'
           : /pip|package manager|not supported/i.test(output)
             ? 'This yt-dlp install cannot update itself. Reinstall dependencies with npm to get a newer release.'
-            : 'The update did not finish. Check the server connection and retry.')
+            : /rate limit|too many requests|HTTP Error 429/i.test(output)
+              ? 'GitHub is limiting update checks from your network. Wait an hour, then retry.'
+              : 'The update did not finish. Check the server connection and retry.')
         : upToDate || from === to ? `yt-dlp ${to} is already the latest stable release.` : `Updated yt-dlp from ${from || 'unknown'} to ${to}.`;
       this.lastUpdate = { at: Date.now(), ok, message, from, to };
       return this.lastUpdate;

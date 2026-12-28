@@ -15,6 +15,7 @@ import { CookieLeases } from '../src/lib/cookieLease.server';
 import { DownloadJournal } from '../src/lib/downloadJournal.server';
 import { describeEngineFailure } from '../src/lib/downloadWorker.server';
 import { EgressProxy, needsEgressProxy } from '../src/lib/egressProxy.server';
+import { MediaEngine } from '../src/lib/engine.server';
 import { classifyMediaError, withoutServerDetails } from '../src/lib/mediaErrors.server';
 import { buildMediaFormatList, detectMediaFile, preferMp4Audio, shortQuality } from '../src/lib/mediaFormats.server';
 import { isPrivateAddress } from '../src/lib/netSafety.server';
@@ -36,6 +37,30 @@ test('an engine that dies without a reason gets a clear message, not its last lo
   assert.match(silent, /^The download engine stopped before it finished/);
   assert.match(classifyMediaError(describeEngineFailure('WARNING: x\nERROR: [generic] Odd problem')).message, /Odd problem/);
   assert.equal(classifyMediaError(describeEngineFailure('[PYI-1:ERROR] fwrite: No space left on device')).category, 'DISK_FULL');
+});
+
+test('an engine update still works when GitHub limits version lookups', async () => {
+  const update = async (latest: string | null) => {
+    let version = '2026.10.26'; const updates: string[] = [];
+    const engine = new MediaEngine(process.execPath, null, {
+      findLatestRelease: async () => latest,
+      run: async (_file: string, args: string[]) => {
+        if (args[0] === '--version') return { stdout: `${version}\n`, stderr: '', code: 0 };
+        updates.push(args[1]);
+        if (args[1] === 'stable') return { stdout: '', stderr: 'ERROR: Unable to obtain version info (HTTP Error 403: rate limit exceeded); Please try again later', code: 100 };
+        version = args[1].split('@')[1];
+        return { stdout: `Updated yt-dlp to stable@${version}`, stderr: '', code: 0 };
+      },
+    });
+    return { result: await engine.update(), updates };
+  };
+  const newer = await update('2026.12.12');
+  assert.deepEqual(newer.updates, ['stable', 'stable@2026.12.12']);
+  assert.equal(newer.result?.ok, true); assert.equal(newer.result?.message, 'Updated yt-dlp from 2026.10.26 to 2026.12.12.');
+  const same = await update('2026.10.26');
+  assert.deepEqual(same.updates, ['stable']); assert.match(same.result?.message || '', /already the latest/);
+  const unknown = await update(null);
+  assert.equal(unknown.result?.ok, false); assert.match(unknown.result?.message || '', /GitHub is limiting update checks/);
 });
 
 test('a downloads folder that cannot be written is explained', () => {

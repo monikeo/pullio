@@ -248,7 +248,7 @@ Enqueues a specific format for download.
 ```
 
 #### `GET /api/stream`
-Direct in-browser streaming pipe. Streams media straight to client stdout without storing temporary files on disk. Works when the site has one file with picture and sound; YouTube usually keeps them separate, and the answer then explains that the link has to be downloaded instead. `type=audio` works for both. The file name and type follow the data that arrives.
+Direct in-browser streaming pipe. Streams media straight to client stdout without storing temporary files on disk. Works when the site has one file with picture and sound; YouTube offers that only in low quality and not for every video. When there is none, the answer explains that the link has to be downloaded instead. `type=audio` works for both. The file name and type follow the data that arrives.
 
 ```
 GET /api/stream?url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3D...&itag=best&type=video
@@ -330,7 +330,7 @@ Without a domain, deletes the cookies file. With a domain, removes only that sit
 Returns yt-dlp and FFmpeg versions, `ytDlp.ageDays` (days since the installed yt-dlp release), free/total disk space for the storage directory, the active download count, and the last update result.
 
 #### `POST /api/engine/update`
-Runs `yt-dlp --update-to stable`. Returns `409` while downloads are active. Queued downloads and new analyses wait for the update to finish.
+Runs `yt-dlp --update-to stable`. Returns `409` while downloads are active. Queued downloads and new analyses wait for the update to finish. When GitHub's hourly limit on version lookups is used up, Pullio reads the newest version from the yt-dlp release page instead.
 
 #### `GET /api/subtitles?url=…&lang=en&format=srt|vtt&auto=0|1&title=…`
 Downloads one subtitle track as a file. Use `lang` and `auto` from the `subtitles` array that `/api/analyze` returns. At most two subtitle downloads run at once.

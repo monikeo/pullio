@@ -12,7 +12,7 @@ Run on 28–29 December 2026 on Windows 11 with Node 22.18, on branch `audit/ful
 | :--- | :--- | :--- |
 | `npm run lint` | PASS | PASS |
 | `npm run test:audio` | 11 of 11 | 11 of 11 |
-| `npm run test:server` | 14 of 14 | 33 of 33 (19 new) |
+| `npm run test:server` | 14 of 14 | 34 of 34 (20 new) |
 | `npm run test:e2e` (new) | did not exist | 28 of 28 in Chromium |
 | `npm run build` | PASS | PASS |
 | `npm audit` | 15 problems (3 critical, 7 high) | 0 |
@@ -32,7 +32,7 @@ Run on 28–29 December 2026 on Windows 11 with Node 22.18, on branch `audit/ful
 | Playlists, track selection, 400 tracks | PASS | Browser tests |
 | Batch, several pasted links, duplicates | FIXED | Repeated links were skipped without a word; now the page says so |
 | Direct download | PASS | Real YouTube video |
-| Live stream (`/api/stream`) | FIXED | Audio was named `.m4a` whatever it was; YouTube video failed with a misleading message. The name now follows the data, and the message says what to do |
+| Live stream (`/api/stream`) | FIXED | Audio was named `.m4a` whatever it was; YouTube video failed with a misleading message. The name now follows the data, and the message says what to do. With yt-dlp 2026.12.12 the YouTube test video streams with picture and sound (240p) |
 | Subtitles SRT and VTT | PASS | Real YouTube captions, Khmer file name |
 | Embedded tags, chapters, cover | PASS | Read back from real MP3 and MP4 files |
 | Preview player | PASS | A real YouTube video played inside the app; sites without a player show an explanation |
@@ -80,7 +80,7 @@ Run on 28–29 December 2026 on Windows 11 with Node 22.18, on branch `audit/ful
 | Cookies per site: save, remove one, remove all | PASS | Tested with invented values. Values never appear in answers or in the log |
 | Engine status | PASS | |
 | Engine update: new version, already latest, no write access, no connection, busy | PASS | With a stand-in engine, so your real one was not replaced |
-| Engine update downloading a real release | NOT TESTED | It would replace the engine in `node_modules` |
+| Engine update downloading a real release | FIXED | It failed at GitHub's limit of 60 version lookups an hour and blamed the connection. Pullio now finds the version on the release page instead. yt-dlp went from 2026.10.26 to 2026.12.12 in 13 s, and the file matches the official checksum |
 | Notifications | FIXED | Shown once when a download finishes in the background. Clicking one did nothing before; it now opens the right tab |
 
 ### API and WebSocket
@@ -102,7 +102,7 @@ Run on 28–29 December 2026 on Windows 11 with Node 22.18, on branch `audit/ful
 
 ### Sites
 
-One or two short public links each, analyze + video + audio, without cookies.
+One or two short public links each, analyze + video + audio, without cookies. Repeated with yt-dlp 2026.12.12, with the same result for every site.
 
 | Site | Status | Note |
 | :--- | :--- | :--- |
@@ -208,4 +208,4 @@ Regression tests are in `tests/server-regressions.test.ts`, `tests/server-harden
 1. Douyin, XiaoHongShu, Vimeo, and Reddit with real cookies.
 2. The server on Linux and macOS, and the Docker recipe in the README.
 3. A real iPhone and a real Android phone: installing, saving a file, sharing a link to Pullio.
-4. The engine update against a real release. The installed yt-dlp (2026.10.26) is two months old, and the app recommends updating it.
+
