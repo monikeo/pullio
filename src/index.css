@@ -34,7 +34,7 @@
 
 .audio-studio-dialog {
   margin: auto;
-  width: min(860px, calc(100% - 2rem));
+  width: min(860px, calc(100% - 2rem - 2 * max(env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px))));
   max-width: none;
   max-height: calc(100dvh - 2rem);
   padding: 0;
@@ -276,8 +276,8 @@ body::before {
   position: fixed;
   z-index: 50;
   bottom: calc(5rem + env(safe-area-inset-bottom));
-  left: 1rem;
-  right: 1rem;
+  left: calc(1rem + env(safe-area-inset-left, 0px));
+  right: calc(1rem + env(safe-area-inset-right, 0px));
   display: flex;
   justify-content: center;
   pointer-events: none;
@@ -307,12 +307,14 @@ body::before {
 /* Modal windows. The browser keeps focus inside a <dialog> and blocks the page behind it. */
 .app-dialog {
   position: fixed;
-  inset: 0;
+  /* Centered in the part of the screen that is free of the notch and the home bar. */
+  inset: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+  --free-width: calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 1.5rem);
   margin: auto;
-  width: min(42rem, calc(100% - 1.5rem));
+  width: min(42rem, var(--free-width));
   max-width: none;
   height: fit-content;
-  max-height: min(90dvh, calc(100dvh - 1.5rem));
+  max-height: min(90dvh, calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 1.5rem));
   padding: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -324,9 +326,9 @@ body::before {
 }
 .app-dialog[open] { animation: dialog-in 160ms ease-out; }
 .app-dialog::backdrop { background: rgba(0, 0, 0, 0.8); }
-.app-dialog.max-w-lg { width: min(32rem, calc(100% - 1.5rem)); }
-.app-dialog.max-w-md { width: min(28rem, calc(100% - 1.5rem)); }
-.app-dialog.preview-dialog { width: min(56rem, calc(100% - 1.5rem)); }
+.app-dialog.max-w-lg { width: min(32rem, var(--free-width)); }
+.app-dialog.max-w-md { width: min(28rem, var(--free-width)); }
+.app-dialog.preview-dialog { width: min(56rem, var(--free-width)); }
 @keyframes dialog-in { from { opacity: 0; transform: translateY(12px) scale(0.98); } }
 
 /* Playlists can have hundreds of tracks, so the browser skips layout and painting for rows that are off
@@ -383,6 +385,28 @@ body::before {
 .safe-area-pb {
   padding-bottom: max(0.65rem, env(safe-area-inset-bottom, 0px));
 }
+
+/* The installed iPhone app draws below the clock, and a phone on its side draws below the notch.
+   Everywhere else these insets are 0 and nothing moves. */
+body { padding-inline: env(safe-area-inset-left, 0px) env(safe-area-inset-right, 0px); }
+.app-header { padding-top: calc(0.75rem + env(safe-area-inset-top, 0px)); }
+@media (min-width: 640px) { .app-header { padding-top: calc(1rem + env(safe-area-inset-top, 0px)); } }
+.app-bottom-nav { padding-inline: max(0.25rem, env(safe-area-inset-left, 0px)) max(0.25rem, env(safe-area-inset-right, 0px)); }
+.offline-pill { top: calc(0.75rem + env(safe-area-inset-top, 0px)); }
+.scroll-top-button { right: calc(1rem + env(safe-area-inset-right, 0px)); }
+/* Keeps the clock readable while the header is hidden during scrolling. */
+body::after {
+  content: "";
+  position: fixed;
+  inset: 0 0 auto;
+  height: env(safe-area-inset-top, 0px);
+  background: rgba(3, 3, 3, 0.88);
+  pointer-events: none;
+  z-index: 39;
+}
+/* Fields reached with the keyboard or Tab stop next to the fixed bars, not behind them. */
+html { scroll-padding: calc(4.5rem + env(safe-area-inset-top, 0px)) 0 calc(5rem + env(safe-area-inset-bottom, 0px)); }
+@media (min-width: 1024px) { html { scroll-padding-bottom: 1rem; } }
 
 /* GPU Hardware Acceleration for 60fps Scroll Experience */
 .transform-gpu {

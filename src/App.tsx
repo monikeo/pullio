@@ -531,7 +531,7 @@ export default function App() {
       <ScrollEffects resetKey={`${activeTab}:${isAnalyzing}`} />
 
       {/* ─── OFFLINE NOTIFICATION PILL ─────────────────────────────────────── */}
-      <div role="status" className="fixed top-3 left-1/2 -translate-x-1/2 z-50 pointer-events-none w-max max-w-[calc(100vw-2rem)]">
+      <div role="status" className="offline-pill fixed left-1/2 -translate-x-1/2 z-50 pointer-events-none w-max max-w-[calc(100vw-2rem)]">
         {!isOnline && (
           <div className="fade-in px-3.5 py-1.5 bg-[#2a1d06] border border-amber-500/40 rounded-full text-amber-300 text-xs font-bold flex items-center gap-2 shadow-2xl">
             <WifiOff className="size-3.5 text-amber-400 shrink-0" />

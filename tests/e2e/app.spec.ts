@@ -106,3 +106,20 @@ for (const [width, height] of [[320, 640], [375, 812], [740, 360], [768, 1024], 
     }
   });
 }
+
+test('nothing sits under the notch, the clock or the tab bar on a phone', async ({ app, context, browserName }) => {
+  test.skip(browserName !== 'chromium', 'Only Chromium can pretend to have a notch.');
+  await app.setViewportSize({ width: 390, height: 844 });
+  const session = await context.newCDPSession(app);
+  await session.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 47, bottom: 34, left: 0, right: 0 } });
+  expect((await app.getByRole('banner').getByRole('button', { name: 'Batch download' }).boundingBox())!.y).toBeGreaterThanOrEqual(47);
+  const tab = (await app.getByRole('navigation', { name: 'Mobile and tablet navigation' }).getByRole('button').first().boundingBox())!;
+  expect(tab.y + tab.height).toBeLessThanOrEqual(844 - 34);
+
+  // With the keyboard open there is little room left; a focused field must not end up behind the tab bar.
+  await app.goto(`${new URL(app.url()).origin}/?tab=settings`);
+  await app.setViewportSize({ width: 390, height: 420 });
+  const field = app.locator('#filename-template');
+  await field.evaluate((element: HTMLElement) => { element.focus({ preventScroll: true }); element.scrollIntoView({ block: 'nearest' }); });
+  await expect.poll(() => field.evaluate((element) => { const box = element.getBoundingClientRect(); return document.elementFromPoint(box.left + 20, box.bottom - 4) === element; })).toBe(true);
+});
