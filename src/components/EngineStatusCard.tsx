@@ -76,7 +76,7 @@ export default function EngineStatusCard() {
     <div className="p-5 rounded-[12px] bg-white/5 border border-white/10 flex flex-col gap-4">
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
-          <div className="size-9 rounded-[8px] bg-[var(--accent)]/15 border border-[var(--accent)]/30 flex items-center justify-center text-[var(--accent)] shrink-0">
+          <div className="size-9 rounded-[8px] bg-[var(--accent)]/15 border border-[var(--accent)]/30 flex items-center justify-center text-[var(--accent-ink)] shrink-0">
             <Cpu className="size-4" />
           </div>
           <div>
@@ -88,7 +88,7 @@ export default function EngineStatusCard() {
           type="button"
           onClick={() => void handleUpdate()}
           disabled={Boolean(busy) || !engine?.ytDlp.available}
-          className="px-3.5 py-2 rounded-[8px] bg-[var(--accent)] text-[var(--accent-text)] text-xs font-bold uppercase tracking-wider btn-accent cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5 min-h-[36px] shrink-0"
+          className="px-3.5 py-2 rounded-[8px] text-xs uppercase tracking-wider btn-accent cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5 min-h-[36px] shrink-0"
         >
           {busy ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
           {busy ? 'Updating…' : 'Check for update'}
@@ -100,30 +100,30 @@ export default function EngineStatusCard() {
       {engine && (
         <dl className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
           <div className="p-3 rounded-[8px] bg-black/40 border border-white/5">
-            <dt className="text-gray-500 font-bold uppercase tracking-wider text-[9px]">yt-dlp</dt>
+            <dt className="text-gray-400 font-bold uppercase tracking-wider text-[9px]">yt-dlp</dt>
             <dd className="mt-1 font-mono text-white flex items-center gap-1.5">
               {engine.ytDlp.version || 'Not found'}
               {engine.ytDlp.available && (stale
                 ? <AlertTriangle className="size-3.5 text-amber-400" aria-hidden="true" />
                 : <CheckCircle2 className="size-3.5 text-emerald-400" aria-hidden="true" />)}
             </dd>
-            {age !== null && <dd className={stale ? 'text-amber-300 mt-0.5' : 'text-gray-500 mt-0.5'}>{age === 0 ? 'Released today' : `Released ${age} day${age === 1 ? '' : 's'} ago`}{stale ? ' · update recommended' : ''}</dd>}
+            {age !== null && <dd className={stale ? 'text-amber-300 mt-0.5' : 'text-gray-400 mt-0.5'}>{age === 0 ? 'Released today' : `Released ${age} day${age === 1 ? '' : 's'} ago`}{stale ? ' · update recommended' : ''}</dd>}
           </div>
           <div className="p-3 rounded-[8px] bg-black/40 border border-white/5">
-            <dt className="text-gray-500 font-bold uppercase tracking-wider text-[9px]">FFmpeg</dt>
+            <dt className="text-gray-400 font-bold uppercase tracking-wider text-[9px]">FFmpeg</dt>
             <dd className="mt-1 font-mono text-white truncate" title={engine.ffmpeg.version || undefined}>{engine.ffmpeg.version || 'Not found'}</dd>
-            <dd className="text-gray-500 mt-0.5">Node {engine.node} · Pullio {engine.app}</dd>
+            <dd className="text-gray-400 mt-0.5">Node {engine.node} · Pullio {engine.app}</dd>
           </div>
           <div className="p-3 rounded-[8px] bg-black/40 border border-white/5">
-            <dt className="text-gray-500 font-bold uppercase tracking-wider text-[9px] flex items-center gap-1"><HardDrive className="size-3" aria-hidden="true" /> Storage</dt>
+            <dt className="text-gray-400 font-bold uppercase tracking-wider text-[9px] flex items-center gap-1"><HardDrive className="size-3" aria-hidden="true" /> Storage</dt>
             <dd className={`mt-1 font-mono ${diskLow ? 'text-amber-300' : 'text-white'}`}>{engine.disk ? `${formatBytes(engine.disk.freeBytes)} free` : 'Unknown'}</dd>
-            <dd className="text-gray-500 mt-0.5">{engine.disk ? `of ${formatBytes(engine.disk.totalBytes)}${diskLow ? ' · running low' : ''}` : engine.platform}</dd>
+            <dd className="text-gray-400 mt-0.5">{engine.disk ? `of ${formatBytes(engine.disk.totalBytes)}${diskLow ? ' · running low' : ''}` : engine.platform}</dd>
           </div>
         </dl>
       )}
 
       {engine && engine.activeDownloads > 0 && !busy && (
-        <p className="text-[10px] text-gray-500">Updating waits until active downloads are paused or finished.</p>
+        <p className="text-[10px] text-gray-400">Updating waits until active downloads are paused or finished.</p>
       )}
       {message && (
         <p className={`text-[11px] ${message.isError ? 'text-red-300' : 'text-emerald-300'}`} role={message.isError ? 'alert' : 'status'}>{message.text}</p>

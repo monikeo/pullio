@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useReducedMotion } from 'motion/react';
+import { anySignal, newId, prefersReducedMotion } from '../lib/browser';
 import { AudioLines, Download, Loader2, RotateCcw, X, AlertCircle, Check, Repeat2 } from 'lucide-react';
 import AudioTimelineEditor from './AudioTimelineEditor';
 import { AudioEditSettings, DEFAULT_AUDIO_EDIT, fitAudioEdit, fitAudioLoop, formatAudioTime } from '../lib/audioEditing';
@@ -48,7 +48,7 @@ function delay(ms: number, signal: AbortSignal) {
 async function startStudioJob(route: string, payload: unknown, signal: AbortSignal) {
   const response = await fetch(route, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload), signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+    body: JSON.stringify(payload), signal: anySignal([signal, AbortSignal.timeout(30_000)]),
   });
   const data = await response.json().catch(() => null);
   if (!response.ok) throw new Error(data?.error || (response.status === 404 ? 'Restart the Pullio server to enable the updated Audio Studio.' : 'Could not start audio processing.'));
@@ -62,7 +62,7 @@ async function waitForStudioJob(jobId: string, signal: AbortSignal, onProgress: 
   while (!signal.aborted && Date.now() < deadline) {
     let response: Response;
     try {
-      response = await fetch(`/api/convert/status/${encodeURIComponent(jobId)}`, { signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) });
+      response = await fetch(`/api/convert/status/${encodeURIComponent(jobId)}`, { signal: anySignal([signal, AbortSignal.timeout(15_000)]) });
       connectionFailures = 0;
     } catch (error) {
       if (signal.aborted) throw signal.reason;
@@ -134,7 +134,7 @@ export default function AudioEnhancerStudio({ source, onClose }: { source: Audio
   const pendingCleanupIdRef = useRef<string | null>(null);
   const appliedCleanupRef = useRef<AppliedCleanup | null>(null);
   const playbackRestoreRef = useRef<{ time: number; resume: boolean } | null>(null);
-  const reduceMotion = useReducedMotion();
+  const [reduceMotion] = useState(prefersReducedMotion);
   const [settings, setSettings] = useState<AudioEnhancementSettings>({ ...DEFAULT_AUDIO_ENHANCEMENT });
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -189,7 +189,7 @@ export default function AudioEnhancerStudio({ source, onClose }: { source: Audio
     if (!previewUrl) return;
     const controller = new AbortController();
     setWaveformStatus('loading'); setWaveform([]);
-    void fetch(previewUrl.replace('/preview/', '/waveform/'), { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]) }).then(async (response) => {
+    void fetch(previewUrl.replace('/preview/', '/waveform/'), { signal: anySignal([controller.signal, AbortSignal.timeout(15_000)]) }).then(async (response) => {
       const data = await response.json();
       if (!response.ok || !Array.isArray(data.peaks) || data.peaks.length < 1 || data.peaks.length > 400 || !data.peaks.every((peak: unknown) => typeof peak === 'number' && Number.isFinite(peak) && peak >= 0 && peak <= 1)) throw new Error('Invalid waveform data.');
       if (!controller.signal.aborted) { setWaveform(data.peaks); setWaveformStatus('ready'); }
@@ -228,13 +228,13 @@ export default function AudioEnhancerStudio({ source, onClose }: { source: Audio
       for (const id of cleanupJobIdsRef.current) void deleteStudioJob(id);
       cleanupJobIdsRef.current.clear();
       if (exportJobRef.current) void deleteStudioJob(exportJobRef.current);
-      if (ownedUploadRef.current) void deleteStudioJob(crypto.randomUUID(), ownedUploadRef.current);
+      if (ownedUploadRef.current) void deleteStudioJob(newId(), ownedUploadRef.current);
     };
   }, []);
 
   useEffect(() => {
     const controller = new AbortController();
-    const previewJobId = crypto.randomUUID();
+    const previewJobId = newId();
     setPlaying(false);
     graphRef.current?.close();
     graphRef.current = null;
@@ -255,7 +255,7 @@ export default function AudioEnhancerStudio({ source, onClose }: { source: Audio
             if (!controller.signal.aborted) setPreparation({ phase: 'uploading', progress });
           });
           ownedUploadRef.current = id;
-          if (controller.signal.aborted) { void deleteStudioJob(crypto.randomUUID(), id); return; }
+          if (controller.signal.aborted) { void deleteStudioJob(newId(), id); return; }
           reference = { kind: 'upload', id };
         } else reference = { kind: source.kind, id: source.id };
         sourceRef.current = reference;
@@ -269,7 +269,7 @@ export default function AudioEnhancerStudio({ source, onClose }: { source: Audio
       } catch (error) {
         if (!controller.signal.aborted) {
           if (source.kind === 'local' && ownedUploadRef.current) {
-            void deleteStudioJob(crypto.randomUUID(), ownedUploadRef.current);
+            void deleteStudioJob(newId(), ownedUploadRef.current);
             ownedUploadRef.current = null;
           }
           setPreparation({ phase: 'failed', progress: 0, error: error instanceof Error ? error.message : 'Could not prepare audio.' });
@@ -309,7 +309,7 @@ export default function AudioEnhancerStudio({ source, onClose }: { source: Audio
     }
     const controller = new AbortController();
     cleanupControllerRef.current = controller;
-    const jobId = crypto.randomUUID();
+    const jobId = newId();
     const reference = { ...sourceRef.current };
     const snapshot = { ...settingsRef.current };
     setCleanupProgress({ phase: 'waiting', progress: 0 });
@@ -440,7 +440,7 @@ export default function AudioEnhancerStudio({ source, onClose }: { source: Audio
   const exportAudio = async () => {
     if (exportControllerRef.current || !sourceRef.current || !cleanupMatches) return;
     const controller = new AbortController();
-    const jobId = crypto.randomUUID();
+    const jobId = newId();
     exportControllerRef.current = controller;
     exportJobRef.current = jobId;
     setExporting(true);
@@ -498,7 +498,7 @@ export default function AudioEnhancerStudio({ source, onClose }: { source: Audio
     <div key={effect.toggle} className={`p-4 rounded-xl border ${settings[effect.toggle] ? 'border-[var(--accent)]/40 bg-[var(--accent)]/5' : 'border-white/10 bg-white/[0.02]'}`}>
       <div className="flex items-start justify-between gap-3">
         <div><label htmlFor={`effect-${effect.toggle}`} className="text-sm font-bold text-white">{effect.label}</label><p className="text-xs text-neutral-400 mt-1 leading-relaxed">{effect.description}</p></div>
-        <input id={`effect-${effect.toggle}`} type="checkbox" role="switch" checked={settings[effect.toggle]} onChange={(event) => update(effect.toggle, event.target.checked)} className="size-5 shrink-0 accent-[var(--accent)] mt-0.5" />
+        <label className="touch-target size-9 -mt-1.5 -mr-1.5 shrink-0 flex items-center justify-center cursor-pointer"><input id={`effect-${effect.toggle}`} type="checkbox" role="switch" checked={settings[effect.toggle]} onChange={(event) => update(effect.toggle, event.target.checked)} className="size-6 accent-[var(--accent)] cursor-pointer" /></label>
       </div>
       <div className="flex justify-between items-center mt-4 mb-2 text-xs text-neutral-400"><label htmlFor={`intensity-${effect.toggle}`}>Intensity</label><output htmlFor={`intensity-${effect.toggle}`}>{settings[effect.intensity]}%</output></div>
       <input id={`intensity-${effect.toggle}`} type="range" min={0} max={100} step={1} value={settings[effect.intensity]} disabled={!settings[effect.toggle]} onChange={(event) => update(effect.intensity, Number(event.target.value))} className="audio-studio-range w-full accent-[var(--accent)] disabled:opacity-30" aria-label={`${effect.label} intensity`} />
@@ -511,7 +511,7 @@ export default function AudioEnhancerStudio({ source, onClose }: { source: Audio
       <div className="audio-studio-surface">
         <header className="audio-studio-header shrink-0 bg-[var(--studio-surface)] flex items-start justify-between gap-3 border-b border-white/10 px-4 py-3 sm:px-6">
           <div className="min-w-0">
-            <p className="text-[10px] uppercase tracking-[0.2em] text-[var(--accent)] font-bold mb-1">Pullio / Audio studio</p>
+            <p className="text-[10px] uppercase tracking-[0.2em] text-[var(--accent-ink)] font-bold mb-1">Pullio / Audio studio</p>
             <h2 id="audio-studio-title" className="text-lg font-bold text-white flex items-center gap-2"><AudioLines className="size-5 shrink-0" /> Shape your sound</h2>
             <p className="text-xs text-neutral-400 mt-1 break-words">{source.name}</p>
           </div>
@@ -521,7 +521,7 @@ export default function AudioEnhancerStudio({ source, onClose }: { source: Audio
           <section aria-label="Audio preview" className="rounded-xl border border-white/10 bg-white/[0.03] p-3 sm:p-4">
             {!ready ? (
               <div className="flex flex-col items-center gap-3 py-5 text-center" role={preparation.phase === 'failed' ? 'alert' : 'status'}>
-                {preparation.phase === 'failed' ? <AlertCircle className="size-6 text-red-300" /> : <Loader2 className="size-6 text-[var(--accent)] animate-spin" />}
+                {preparation.phase === 'failed' ? <AlertCircle className="size-6 text-red-300" /> : <Loader2 className="size-6 text-[var(--accent-ink)] animate-spin" />}
                 <p className="text-sm text-neutral-200">{preparation.error || `${preparation.phase === 'uploading' ? 'Uploading source' : 'Preparing compatible audio preview'} · ${Math.round(preparation.progress)}%`}</p>
                 {preparation.phase === 'failed' && <button onClick={() => setPrepareAttempt((attempt) => attempt + 1)} className="px-4 py-2 rounded-lg border border-white/20 text-sm text-white hover:bg-white/10">Try again</button>}
               </div>
@@ -529,12 +529,12 @@ export default function AudioEnhancerStudio({ source, onClose }: { source: Audio
               <>
                 <div className="flex items-center justify-between gap-3 mb-2 flex-wrap">
                   <span className="text-xs text-neutral-400">{bypass ? (playing ? 'Listening to original' : 'Original selected') : !cleanupMatches ? (appliedCleanup ? 'Previous cleanup · updating' : 'Original audio · cleanup pending') : (playing ? 'Listening with your settings' : 'Preview your settings')}</span>
-                  <button type="button" aria-pressed={bypass} onClick={() => setComparison(!bypass)} className={`px-3 py-2 rounded-lg text-xs font-bold border ${bypass ? 'border-[var(--accent)] text-[var(--accent)]' : 'border-white/15 text-neutral-200'} focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent)]`}>Compare original</button>
+                  <button type="button" aria-pressed={bypass} onClick={() => setComparison(!bypass)} className={`px-3 py-2 rounded-lg text-xs font-bold border ${bypass ? 'border-[var(--accent)] text-[var(--accent-ink)]' : 'border-white/15 text-neutral-200'} focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent)]`}>Compare original</button>
                 </div>
                 <canvas ref={canvasRef} width={960} height={70} aria-hidden="true" className="hidden sm:block w-full h-7" />
                 <audio key={previewUrl} ref={audioRef} src={activePreviewUrl!} controls controlsList="nodownload" preload="metadata" onLoadedMetadata={restorePlayback} onPlay={() => void startPreview()} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)} onError={() => setPreviewError('The preview is unavailable or expired. Prepare it again to continue listening.')} className="w-full h-11 mt-2" aria-label="Audio preview player" />
                 <div className="flex items-center justify-between gap-2 mt-2 flex-wrap">
-                  <button type="button" aria-pressed={loopEnabled} disabled={!(sourceDuration > 0)} onClick={() => setLoopEnabled(!loopEnabled)} className={`inline-flex items-center gap-1.5 min-h-10 px-2.5 rounded-lg border text-xs ${loopEnabled ? 'text-[var(--accent)] border-[var(--accent)]/50' : 'text-neutral-400 border-white/10'}`}><Repeat2 className="size-3.5" />{loopEnabled ? 'Loop on' : 'Loop off'}</button>
+                  <button type="button" aria-pressed={loopEnabled} disabled={!(sourceDuration > 0)} onClick={() => setLoopEnabled(!loopEnabled)} className={`inline-flex items-center gap-1.5 min-h-10 px-2.5 rounded-lg border text-xs ${loopEnabled ? 'text-[var(--accent-ink)] border-[var(--accent)]/50' : 'text-neutral-400 border-white/10'}`}><Repeat2 className="size-3.5" />{loopEnabled ? 'Loop on' : 'Loop off'}</button>
                   <button type="button" onClick={() => setSection('edit')} className="text-[11px] text-neutral-400 min-h-10 text-right font-mono">{loopEnabled ? `Loop ${formatAudioTime(activeLoop.start)}–${formatAudioTime(activeLoop.end)}` : `Clip ${formatAudioTime(clipDuration)}`} <span className="underline font-sans">Edit</span></button>
                 </div>
                 {cleanupWanted && (
@@ -543,7 +543,7 @@ export default function AudioEnhancerStudio({ source, onClose }: { source: Audio
                       <p className="flex items-center gap-2 text-neutral-300"><Loader2 className="size-3.5 animate-spin shrink-0" />{cleanupProgress.phase === 'waiting' ? 'Waiting for your adjustments' : `Updating cleanup preview · ${Math.round(cleanupProgress.progress)}%`}</p>
                       <progress className="w-full h-1.5 accent-[var(--accent)]" max={100} value={cleanupProgress.progress} aria-label="Cleanup preview progress" />
                       <button type="button" onClick={() => setSettings((current) => getAudioToneSettings(current))} className="underline text-neutral-400">Cancel cleanup</button>
-                    </> : cleanupProgress.phase === 'failed' ? <><p className="text-red-300">{cleanupProgress.error}</p><button type="button" onClick={() => setCleanupAttempt((attempt) => attempt + 1)} className="underline text-neutral-300">Retry cleanup preview</button></> : cleanupMatches && <p className="flex items-center gap-2 text-neutral-300"><Check className="size-3.5 text-[var(--accent)]" />Cleanup preview ready · compare to hear the difference</p>}
+                    </> : cleanupProgress.phase === 'failed' ? <><p className="text-red-300">{cleanupProgress.error}</p><button type="button" onClick={() => setCleanupAttempt((attempt) => attempt + 1)} className="underline text-neutral-300">Retry cleanup preview</button></> : cleanupMatches && <p className="flex items-center gap-2 text-neutral-300"><Check className="size-3.5 text-[var(--accent-ink)]" />Cleanup preview ready · compare to hear the difference</p>}
                   </div>
                 )}
                 {previewError && <div role="alert" className="text-xs text-red-300 mt-3"><p>{previewError}</p><button className="underline mt-2" onClick={() => setPrepareAttempt((attempt) => attempt + 1)}>Prepare preview again</button></div>}
@@ -600,7 +600,7 @@ export default function AudioEnhancerStudio({ source, onClose }: { source: Audio
               <p className="text-xs text-neutral-400">Adjust the final level. A safety limiter protects peaks; large boosts can reduce dynamics.</p>
             </div>
             <div className="rounded-xl border border-white/10 p-4 space-y-3">
-              <div className="flex items-center justify-between gap-3 flex-wrap"><label htmlFor="audio-studio-speed" className="text-sm font-bold text-white">Playback speed <span className="ml-2 text-[var(--accent)] font-mono">{settings.speed.toFixed(2)}×</span></label><div className="flex gap-1.5 flex-wrap">{[0.75, 1, 1.25, 1.5].map((speed) => <button type="button" key={speed} onClick={() => update('speed', speed)} aria-pressed={settings.speed === speed} className={`rounded-md border px-2 py-1.5 text-xs ${settings.speed === speed ? 'border-[var(--accent)] text-[var(--accent)]' : 'border-white/10 text-neutral-300'}`}>{speed}×</button>)}</div></div>
+              <div className="flex items-center justify-between gap-3 flex-wrap"><label htmlFor="audio-studio-speed" className="text-sm font-bold text-white">Playback speed <span className="ml-2 text-[var(--accent-ink)] font-mono">{settings.speed.toFixed(2)}×</span></label><div className="flex gap-1.5 flex-wrap">{[0.75, 1, 1.25, 1.5].map((speed) => <button type="button" key={speed} onClick={() => update('speed', speed)} aria-pressed={settings.speed === speed} className={`rounded-md border px-2 py-1.5 text-xs ${settings.speed === speed ? 'border-[var(--accent)] text-[var(--accent-ink)]' : 'border-white/10 text-neutral-300'}`}>{speed}×</button>)}</div></div>
               <input id="audio-studio-speed" type="range" min={0.5} max={2} step={0.05} value={settings.speed} onChange={(event) => update('speed', Number(event.target.value))} className="audio-studio-range w-full accent-[var(--accent)]" />
               <label className="flex items-center gap-2 text-xs text-neutral-300"><input type="checkbox" checked={settings.keepPitch} onChange={(event) => update('keepPitch', event.target.checked)} className="size-4 accent-[var(--accent)]" /> Keep original pitch</label>
             </div>
@@ -625,9 +625,9 @@ export default function AudioEnhancerStudio({ source, onClose }: { source: Audio
                 <div className="flex justify-between items-center gap-3 text-xs text-neutral-200"><span>{exportProgress?.status === 'queued' ? 'Waiting in conversion queue' : 'Exporting audio'} · {Math.round(exportProgress?.progress || 0)}%</span><button type="button" onClick={cancelExport} className="px-3 py-2 rounded-lg border border-white/20">Cancel export</button></div>
                 <progress className="w-full h-1.5 accent-[var(--accent)]" max={100} value={exportProgress?.progress || 0} aria-label="Audio export progress" />
               </div>
-            ) : <button type="button" onClick={() => void exportAudio()} disabled={!ready || !cleanupMatches} className="w-full flex items-center justify-center gap-2 rounded-xl px-4 py-3 bg-[var(--accent)] text-[var(--accent-text)] text-sm font-bold btn-accent disabled:opacity-40 disabled:cursor-not-allowed"><Download className="size-4" /> {!cleanupMatches ? 'Waiting for cleanup preview' : `Export enhanced ${format.toUpperCase()}`}</button>}
+            ) : <button type="button" onClick={() => void exportAudio()} disabled={!ready || !cleanupMatches} className="w-full flex items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-bold btn-accent disabled:opacity-40 disabled:cursor-not-allowed"><Download className="size-4" /> {!cleanupMatches ? 'Waiting for cleanup preview' : `Export enhanced ${format.toUpperCase()}`}</button>}
             {exportError && <p role="alert" className="text-xs text-red-300 flex items-start gap-2"><AlertCircle className="size-4 shrink-0" />{exportError}</p>}
-            {exportResult && <div role="status" className="rounded-lg border border-white/15 p-3 text-xs text-neutral-300 space-y-2"><p className="flex items-center gap-2"><Check className="size-4 text-[var(--accent)]" /> Export ready; also saved in your converter queue.</p><a href={`/api/convert/download/${encodeURIComponent(exportResult.jobId)}`} download className="inline-flex gap-2 items-center text-[var(--accent)] underline break-all">Save {exportResult.outputFileName || 'enhanced audio'} ({exportResult.outputFileSize})</a></div>}
+            {exportResult && <div role="status" className="rounded-lg border border-white/15 p-3 text-xs text-neutral-300 space-y-2"><p className="flex items-center gap-2"><Check className="size-4 text-[var(--accent-ink)]" /> Export ready; also saved in your converter queue.</p><a href={`/api/convert/download/${encodeURIComponent(exportResult.jobId)}`} download className="inline-flex gap-2 items-center text-[var(--accent-ink)] underline break-all">Save {exportResult.outputFileName || 'enhanced audio'} ({exportResult.outputFileSize})</a></div>}
             {exporting && <p className="text-[11px] text-neutral-400">Closing the studio cancels this export.</p>}
           </footer>
       </div>

@@ -18,7 +18,7 @@ function TimeField({ label, value, min = 0, max, onChange }: { label: string; va
     setFocused(false);
   };
   return <div className="min-w-0">
-    <label htmlFor={id} className="block text-xs text-neutral-300 mb-2">{label} <span className="text-neutral-500">(seconds)</span></label>
+    <label htmlFor={id} className="block text-xs text-neutral-300 mb-2">{label} <span className="text-neutral-400">(seconds)</span></label>
     <input id={id} type="number" inputMode="decimal" step="0.01" min={Number(min.toFixed(2))} max={Number(max.toFixed(2))} value={draft} onFocus={() => setFocused(true)} onChange={(event) => { setDraft(event.target.value); setError(''); }} onBlur={commit} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur(); } }} aria-invalid={!!error} aria-describedby={error ? `${id}-error` : undefined} className="w-full min-w-0 min-h-11 rounded-lg border border-white/15 bg-[var(--bg-base)] px-3 py-2 text-sm text-white font-mono" />
     {error && <p id={`${id}-error`} role="alert" className="text-xs text-red-300 mt-1">{error}</p>}
   </div>;
@@ -61,9 +61,9 @@ export default function AudioTimelineEditor({ duration, currentTime, peaks, wave
       <div className="px-5">
         <div className="audio-edit-waveform relative h-28 select-none" role="group" aria-label="Audio trim waveform">
           <div className="absolute inset-0 rounded-lg border border-white/10 overflow-hidden bg-black/30">
-            <svg viewBox="0 0 800 96" preserveAspectRatio="none" aria-hidden="true" className="w-full h-full text-neutral-500"><path d={path || 'M0,48H800'} stroke="currentColor" strokeWidth="1.5" fill="none" /></svg>
+            <svg viewBox="0 0 800 96" preserveAspectRatio="none" aria-hidden="true" className="w-full h-full text-neutral-400"><path d={path || 'M0,48H800'} stroke="currentColor" strokeWidth="1.5" fill="none" /></svg>
             <div aria-hidden="true" className="absolute inset-y-0 bg-[var(--accent)]/10 border-y border-[var(--accent)]/50" style={{ left: `${percentage(edit.trimStart)}%`, right: `${100 - percentage(end)}%` }} />
-            {(edit.fadeIn > 0 || edit.fadeOut > 0) && <svg viewBox="0 0 800 96" preserveAspectRatio="none" aria-hidden="true" className="absolute inset-0 w-full h-full text-[var(--accent)] pointer-events-none"><path d={`M${percentage(edit.trimStart) * 8},${edit.fadeIn > 0 ? 94 : 3}L${percentage(edit.trimStart + edit.fadeIn * speed) * 8},3L${percentage(end - edit.fadeOut * speed) * 8},3L${percentage(end) * 8},${edit.fadeOut > 0 ? 94 : 3}`} stroke="currentColor" strokeWidth="2" fill="none" /></svg>}
+            {(edit.fadeIn > 0 || edit.fadeOut > 0) && <svg viewBox="0 0 800 96" preserveAspectRatio="none" aria-hidden="true" className="absolute inset-0 w-full h-full text-[var(--accent-ink)] pointer-events-none"><path d={`M${percentage(edit.trimStart) * 8},${edit.fadeIn > 0 ? 94 : 3}L${percentage(edit.trimStart + edit.fadeIn * speed) * 8},3L${percentage(end - edit.fadeOut * speed) * 8},3L${percentage(end) * 8},${edit.fadeOut > 0 ? 94 : 3}`} stroke="currentColor" strokeWidth="2" fill="none" /></svg>}
             {loopEnabled && <div aria-hidden="true" className="absolute bottom-0 h-1 bg-indigo-300" style={{ left: `${percentage(selectedLoop.start)}%`, width: `${percentage(selectedLoop.end - selectedLoop.start)}%` }} />}
             <div aria-hidden="true" className="absolute inset-y-0 w-px bg-[var(--accent)] pointer-events-none" style={{ left: `${percentage(currentTime)}%` }} />
             <button type="button" aria-label="Seek to the middle of the audio waveform" className="absolute inset-0 cursor-crosshair" onClick={(event) => {
@@ -90,7 +90,7 @@ export default function AudioTimelineEditor({ duration, currentTime, peaks, wave
         <div><TimeField label="Trim start" value={edit.trimStart} max={Math.max(0, end - gap)} onChange={(time) => update({ trimStart: time })} /><button type="button" onClick={() => setHandle('start', currentTime)} className="text-xs text-neutral-400 min-h-10 underline">Set start from playhead</button></div>
         <div><TimeField label="Trim end" value={end} min={edit.trimStart + gap} max={duration} onChange={(time) => update({ trimEnd: time })} /><button type="button" onClick={() => setHandle('end', currentTime)} className="text-xs text-neutral-400 min-h-10 underline">Set end from playhead</button></div>
       </div>
-      <p className="text-xs text-neutral-300 font-mono break-words">{formatAudioTime(edit.trimStart)} → {formatAudioTime(end)} <span className="text-neutral-500">· Export {formatAudioTime(outputDuration)} at {speed.toFixed(2)}×</span></p>
+      <p className="text-xs text-neutral-300 font-mono break-words">{formatAudioTime(edit.trimStart)} → {formatAudioTime(end)} <span className="text-neutral-400">· Export {formatAudioTime(outputDuration)} at {speed.toFixed(2)}×</span></p>
     </section>
 
     <section aria-label="Audio fades" className="rounded-xl border border-white/10 p-3 sm:p-4 space-y-4">
@@ -107,7 +107,7 @@ export default function AudioTimelineEditor({ duration, currentTime, peaks, wave
     </section>
 
     <section aria-label="Comparison loop settings" className="rounded-xl border border-white/10 p-3 sm:p-4 space-y-4">
-      <div className="flex items-start justify-between gap-3"><div><h3 className="text-sm font-bold text-white flex items-center gap-2"><Repeat2 className="size-4" />Loop comparison</h3><p className="mt-1 text-xs text-neutral-400 leading-relaxed">Repeat a short section, then switch Compare original to hear your changes. The loop only affects preview.</p></div><input type="checkbox" role="switch" aria-label="Loop comparison" checked={loopEnabled} onChange={(event) => onLoopEnabled(event.target.checked)} className="size-5 shrink-0 accent-[var(--accent)]" /></div>
+      <div className="flex items-start justify-between gap-3"><div><h3 className="text-sm font-bold text-white flex items-center gap-2"><Repeat2 className="size-4" />Loop comparison</h3><p className="mt-1 text-xs text-neutral-400 leading-relaxed">Repeat a short section, then switch Compare original to hear your changes. The loop only affects preview.</p></div><label className="touch-target size-9 -mt-1.5 -mr-1.5 shrink-0 flex items-center justify-center cursor-pointer"><input type="checkbox" role="switch" aria-label="Loop comparison" checked={loopEnabled} onChange={(event) => onLoopEnabled(event.target.checked)} className="size-6 accent-[var(--accent)] cursor-pointer" /></label></div>
       <div className="flex flex-wrap gap-2">{[5, 10, 15].map((seconds) => <button type="button" key={seconds} onClick={() => chooseLoop(seconds)} className="min-h-10 px-3 rounded-lg border border-white/15 text-xs text-neutral-300 hover:bg-white/5">Loop {seconds} sec here</button>)}<button type="button" onClick={() => chooseLoop()} className="min-h-10 px-3 rounded-lg border border-white/15 text-xs text-neutral-300 hover:bg-white/5">Loop whole clip</button></div>
       {loopEnabled && <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-3"><TimeField label="Loop start" value={selectedLoop.start} min={edit.trimStart} max={selectedLoop.end - Math.min(gap, selectedLoop.end - selectedLoop.start)} onChange={(time) => onLoop({ ...selectedLoop, start: time })} /><TimeField label="Loop end" value={selectedLoop.end} min={selectedLoop.start + Math.min(gap, selectedLoop.end - selectedLoop.start)} max={end} onChange={(time) => onLoop({ ...selectedLoop, end: time })} /></div>}
       <p className="text-xs text-neutral-400">Press Play above to listen. Original and enhanced playback use the same source section; enhanced playback follows your speed setting.</p>
