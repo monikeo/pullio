@@ -9,6 +9,7 @@ import Thumb from './Thumb';
 import type { DownloadHistoryItem } from '../types';
 import { sanitizeUrl } from '../lib/security';
 import { copyText, saveServerFile, startFileDownload } from '../lib/browser';
+import { useGradualList } from '../lib/useGradualList';
 
 const ICON_BUTTON = "min-h-[36px] min-w-[36px] flex items-center justify-center rounded-[8px] bg-white/5 hover:bg-white/15 text-gray-300 hover:text-white transition-colors border border-white/10 cursor-pointer";
 
@@ -87,6 +88,7 @@ export default function HistoryPanel() {
     if (!q) return downloadHistory;
     return downloadHistory.filter((item) => item.title?.toLowerCase().includes(q) || item.provider?.toLowerCase().includes(q));
   }, [downloadHistory, searchQuery]);
+  const shownHistory = useGradualList(filteredHistory);
 
   const handleExportJSON = () => {
     const blobUrl = URL.createObjectURL(new Blob([JSON.stringify(downloadHistory, null, 2)], { type: 'application/json' }));
@@ -163,7 +165,7 @@ export default function HistoryPanel() {
         </p>
       ) : (
         <ul className="flex flex-col gap-3">
-          {filteredHistory.map((item) => (
+          {shownHistory.map((item) => (
             <HistoryRow key={item.id} item={item} onEnhance={handleEnhance} onReopen={handleReopen} onDelete={deleteHistoryItem} />
           ))}
         </ul>

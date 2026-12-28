@@ -11,8 +11,9 @@ import Thumb from './Thumb';
 import type { Formats, PlaylistItem } from '../types';
 import { getMediaErrorGuidance } from '../lib/mediaErrors';
 import { pickPreferredFormat } from '../lib/formats';
-import { describeQueueResult, queueItems, type QueueOptions } from '../lib/batch';
+import { describeQueueResult, openQueuedTransfers, queueItems, type QueueOptions } from '../lib/batch';
 import { startFileDownload } from '../lib/browser';
+import { useGradualList } from '../lib/useGradualList';
 
 function formatFileSize(value?: number | string): string | null {
   if (value === undefined || value === null || value === '') return null;
@@ -250,6 +251,8 @@ export default function AnalyzePanel() {
     setIsQueueing(false);
   }, [metadata?.provider, playlistOptions]);
 
+  const shownPlaylistItems = useGradualList(filteredPlaylistItems);
+
   if (!metadata) return null;
 
   const selectAllTracks = () => {
@@ -351,7 +354,7 @@ export default function AnalyzePanel() {
     );
     setIsQueueingPlaylist(false);
     setIsQueueing(false);
-    if (result.failed.length === 0) { setActiveTab('transfers'); return; }
+    if (result.failed.length === 0) { openQueuedTransfers(result); return; }
     // Keep only the failed tracks selected, so pressing the button again retries exactly those.
     const failedUrls = new Set(result.failed.map(item => item.url));
     setSelectedTracks(Object.fromEntries(metadata.playlistItems.map(item => [item.id, failedUrls.has(item.url)])));
@@ -586,7 +589,7 @@ export default function AnalyzePanel() {
             )}
 
             <ul className="flex flex-col gap-2 overflow-y-auto max-h-[min(420px,65dvh)] pr-1 sm:pr-2">
-              {filteredPlaylistItems.map(({ track, position }) => (
+              {shownPlaylistItems.map(({ track, position }) => (
                 <TrackRow
                   key={`${track.id}:${position}`}
                   track={track}

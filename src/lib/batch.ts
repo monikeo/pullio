@@ -155,6 +155,12 @@ export async function queueLinks(urls: string[], options: QueueOptions, onProgre
   return total;
 }
 
+/** Show the queued transfers, and say so when some links were skipped because they are already there. */
+export function openQueuedTransfers(result: QueueResult): void {
+  if (result.duplicates) useAppStore.setState({ downloadNotice: describeQueueResult(result), duplicateJobId: null });
+  useAppStore.getState().setActiveTab('transfers');
+}
+
 /** One sentence for the user, such as "Queued 3 downloads. 1 was already in your transfers." */
 export function describeQueueResult({ queued, duplicates }: QueueResult): string {
   const parts = queued || !duplicates ? [`Queued ${queued} download${queued === 1 ? '' : 's'}.`] : [];

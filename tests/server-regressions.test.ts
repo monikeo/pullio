@@ -13,6 +13,7 @@ import { getAudioEncoderArgs } from '../src/lib/audioEnhancement';
 import { buildConversionArgs, conversionErrorMessage, parseMediaProbe } from '../src/lib/conversion.server';
 import { CookieLeases } from '../src/lib/cookieLease.server';
 import { DownloadJournal } from '../src/lib/downloadJournal.server';
+import { describeEngineFailure } from '../src/lib/downloadWorker.server';
 import { EgressProxy, needsEgressProxy } from '../src/lib/egressProxy.server';
 import { classifyMediaError, withoutServerDetails } from '../src/lib/mediaErrors.server';
 import { buildMediaFormatList } from '../src/lib/mediaFormats.server';
@@ -28,6 +29,13 @@ test('playlist links are recognized by their address, not by words in a title', 
     'https://vimeo.com/showcase/123', 'https://www.bilibili.com/list/123?sid=4', 'https://example.com/playlist/7']) assert.equal(isPlaylistUrl(url), true, url);
   for (const url of ['https://example.com/watch/my-playlist-tips', 'https://www.tiktok.com/@album.studio/video/1', 'https://vimeo.com/channels/staffpicks/76979871',
     'https://www.youtube.com/watch?v=abc', 'https://soundcloud.com/artist/new-album-teaser', 'not a url']) assert.equal(isPlaylistUrl(url), false, url);
+});
+
+test('an engine that dies without a reason gets a clear message, not its last log line', () => {
+  const silent = classifyMediaError(describeEngineFailure("WARNING: something small\nInput #0, lavfi, from 'color':")).message;
+  assert.match(silent, /^The download engine stopped before it finished/);
+  assert.match(classifyMediaError(describeEngineFailure('WARNING: x\nERROR: [generic] Odd problem')).message, /Odd problem/);
+  assert.equal(classifyMediaError(describeEngineFailure('[PYI-1:ERROR] fwrite: No space left on device')).category, 'DISK_FULL');
 });
 
 test('posts with several videos use the first JSON document', () => {

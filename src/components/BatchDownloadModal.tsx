@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Layers, Download, Trash2, Clipboard, MonitorPlay, Music, AlertCircle, Loader2 } from 'lucide-react';
 import { useAppState } from '../store/useAppStore';
 import { cn, detectMediaProvider } from '../lib/utils';
-import { describeQueueResult, extractMediaUrls, queueLinks } from '../lib/batch';
+import { describeQueueResult, extractMediaUrls, openQueuedTransfers, queueLinks } from '../lib/batch';
 import Dialog, { DialogCloseButton } from './Dialog';
 
 interface BatchDownloadModalProps {
@@ -14,7 +14,7 @@ const SELECT_CLASS = "w-full bg-black/40 border border-white/10 rounded-[8px] px
 const LABEL_CLASS = "text-[10px] font-mono text-gray-400 uppercase tracking-wider block mb-1";
 
 export default function BatchDownloadModal({ onClose, initialUrls = [] }: BatchDownloadModalProps) {
-  const { setActiveTab, preferences } = useAppState('setActiveTab', 'preferences');
+  const { preferences } = useAppState('preferences');
   const [rawText, setRawText] = useState(() => initialUrls.join('\n'));
   const [formatType, setFormatType] = useState<'video' | 'audio'>('video');
   const [videoQuality, setVideoQuality] = useState('best');
@@ -53,7 +53,7 @@ export default function BatchDownloadModal({ onClose, initialUrls = [] }: BatchD
     setIsSubmitting(false);
     if (result.failed.length === 0) {
       onClose();
-      setActiveTab('transfers');
+      openQueuedTransfers(result);
       return;
     }
     setRawText(result.failed.map(item => item.url).join('\n'));

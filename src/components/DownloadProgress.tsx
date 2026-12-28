@@ -6,6 +6,7 @@ import type { DownloadState } from '../types';
 import { getMediaErrorGuidance } from '../lib/mediaErrors';
 import { DOWNLOAD_STAGE_LABELS } from '../lib/downloads';
 import { startFileDownload } from '../lib/browser';
+import { useGradualList } from '../lib/useGradualList';
 
 type TransferFilter = 'all' | 'active' | 'paused' | 'failed' | 'completed';
 type QueueAction = 'pause' | 'resume' | 'up' | 'down';
@@ -179,6 +180,10 @@ export default function DownloadProgress() {
   const queuedCount = jobsList.filter(j => j.status === 'queued').length;
   const activeCount = jobsList.filter(j => j.status === 'downloading' || j.status === 'queued').length;
   const visibleJobs = filter === 'all' ? jobsList : jobsList.filter((job) => filter === 'active' ? job.status === 'downloading' || job.status === 'queued' : job.status === filter);
+  const shownJobs = useGradualList(visibleJobs);
+
+  // Downloads started in another window or on another device appear when this tab opens.
+  useEffect(() => { void recoverDownloads(); }, [recoverDownloads]);
 
   // Tell screen-reader users when a transfer ends. Sighted users see the card change.
   const lastStatuses = useRef<Record<string, string>>({});
@@ -351,7 +356,7 @@ export default function DownloadProgress() {
           {filter !== 'all' && <button onClick={() => setFilter('all')} className="mt-2 min-h-6 text-[var(--accent-ink)] hover:underline cursor-pointer">Show all transfers</button>}
         </div>
       ) : <ul className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {visibleJobs.map((job) => (
+        {shownJobs.map((job) => (
           <TransferCard
             key={job.jobId}
             job={job}

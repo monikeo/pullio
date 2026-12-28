@@ -9,7 +9,7 @@ import {
   Compass, WifiOff, Zap
 } from 'lucide-react';
 import { cn, extractMediaUrl, detectMediaProvider } from './lib/utils';
-import { ANALYSIS_TIMEOUT_MS, describeQueueResult, extractMediaUrls, queueLinks } from './lib/batch';
+import { ANALYSIS_TIMEOUT_MS, describeQueueResult, extractMediaUrls, openQueuedTransfers, queueLinks } from './lib/batch';
 import { prefersReducedMotion } from './lib/browser';
 import { getMediaErrorGuidance, mediaErrorNeedsCookies } from './lib/mediaErrors';
 import { ProviderType } from './types';
@@ -393,12 +393,12 @@ export default function App() {
     setIsQueueingBatch(false);
     setUrl('');
     setProvider('unknown');
-    if (result.queued || result.duplicates) showToast(describeQueueResult(result));
     if (result.failed.length === 0) {
       setBatchUrlsDetected([]);
-      setActiveTab('transfers');
+      openQueuedTransfers(result);
       return;
     }
+    if (result.queued || result.duplicates) showToast(describeQueueResult(result));
     setBatchFailed(true);
     setBatchUrlsDetected(result.failed.map((item) => item.url));
     setAnalyzeError(`Could not queue ${result.failed.length} link${result.failed.length === 1 ? '' : 's'}: ${result.firstError}`);

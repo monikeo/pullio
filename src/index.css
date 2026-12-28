@@ -329,12 +329,12 @@ body::before {
 .app-dialog.preview-dialog { width: min(56rem, calc(100% - 1.5rem)); }
 @keyframes dialog-in { from { opacity: 0; transform: translateY(12px) scale(0.98); } }
 
-/* Long lists: the browser skips layout and painting for rows that are off screen. */
-.track-row, .history-row, .transfer-card, .converter-row { content-visibility: auto; flex-shrink: 0; }
-.track-row { contain-intrinsic-size: auto 70px; }
-.history-row { contain-intrinsic-size: auto 82px; }
-.transfer-card { contain-intrinsic-size: auto 190px; }
-.converter-row { contain-intrinsic-size: auto 90px; }
+/* Playlists can have hundreds of tracks, so the browser skips layout and painting for rows that are off
+   screen. This needs one fixed row height: with a wrong estimate the list would jump under the finger
+   and a press could miss its button. That is why cards with changing heights do not use it. */
+.track-row, .history-row, .transfer-card, .converter-row { flex-shrink: 0; }
+.track-row { --row: 69px; --edges: 22px; min-height: var(--row); content-visibility: auto; contain-intrinsic-size: auto calc(var(--row) - var(--edges)); }
+@media (min-width: 640px) { .track-row { --row: 81px; --edges: 26px; } }
 
 /* Touch screens: comfortable targets, and text fields large enough that iOS does not zoom the page. */
 @media (pointer: coarse) {

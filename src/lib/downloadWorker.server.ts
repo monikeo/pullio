@@ -10,6 +10,12 @@ import { spawnTool } from './processes.server';
 const PROGRESS_TEMPLATE = 'download:__PULLIO_PROGRESS__{"downloaded":%(progress.downloaded_bytes|null)j,"total":%(progress.total_bytes|null)j,"estimate":%(progress.total_bytes_estimate|null)j,"speed":%(progress.speed|null)j,"eta":%(progress.eta|null)j,"status":%(progress.status|null)j,"video":%(info.vcodec|null)j,"audio":%(info.acodec|null)j}';
 const MEDIA_EXTENSIONS = new Set(['.mp4', '.webm', '.mkv', '.mov', '.avi', '.flv', '.wmv', '.m4v', '.ts', '.gif', '.m4a', '.mp3', '.ogg', '.opus', '.flac', '.aac', '.wav']);
 
+/** The engine's own output, plus a reason when it was stopped (for example, no memory left) before it could give one. */
+export function describeEngineFailure(stderr: string): string {
+  if (/^ERROR:/m.test(stderr)) return stderr;
+  return `${stderr}\nERROR: The download engine stopped before it finished. Retry the download. If this keeps happening, close other programs on the server or restart Pullio.`.trim();
+}
+
 export async function runDownloadWorker(job: DownloadRecord, options: {
   directory: string; executable: string; format: string; runtimeArgs: string[]; ffmpeg: string; ffmpegDirectory: string;
   demo: boolean; processes: Map<string, any>; current: () => boolean; update: (force?: boolean) => void;
@@ -46,7 +52,8 @@ export async function runDownloadWorker(job: DownloadRecord, options: {
     ? ['-f', 'lavfi', '-i', 'sine=frequency=440:duration=12', '-c:a', job.targetContainer === 'm4a' ? 'aac' : 'libmp3lame']
     : ['-f', 'lavfi', '-i', 'color=c=0x121212:s=640x360:d=12', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=12', ...demoVideoEncoder, '-shortest'];
   const child: ChildProcess = options.demo
-    ? spawnTool(options.ffmpeg || 'ffmpeg', ['-y', '-nostdin', '-hide_banner', ...demoArgs, '-progress', 'pipe:1', demoFile])
+    // "?realtime" demo links take 12 seconds, so tests can act while a transfer is running.
+    ? spawnTool(options.ffmpeg || 'ffmpeg', ['-y', '-nostdin', '-hide_banner', ...(/[?&]realtime\b/.test(job.url) ? ['-re'] : []), ...demoArgs, '-progress', 'pipe:1', demoFile])
     : spawnTool(options.executable, args);
   options.processes.set(job.jobId, child);
   let stderr = ''; let stdoutBuffer = ''; let stderrBuffer = ''; let reportedFile = ''; let stallError = '';
@@ -133,7 +140,7 @@ export async function runDownloadWorker(job: DownloadRecord, options: {
     const code = await new Promise<number | null>((resolve, reject) => { child.once('error', reject); child.once('close', resolve); });
     if (!options.current()) return;
     parse(stdoutBuffer + stdoutDecoder.end()); parse(stderrBuffer + stderrDecoder.end());
-    if (code !== 0 || stallError) throw new Error(stallError || stderr || `Download engine exited with code ${code}.`);
+    if (code !== 0 || stallError) throw new Error(stallError || describeEngineFailure(stderr));
     const candidate = options.demo ? demoFile : reportedFile;
     if (typeof candidate !== 'string' || !candidate) throw new Error('The download finished but its output file is unavailable.');
     const [resolved, directory] = await Promise.all([fs.promises.realpath(candidate), fs.promises.realpath(options.directory)]);
