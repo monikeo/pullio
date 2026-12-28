@@ -12,3 +12,5 @@ downloads/
 uploads/
 converted/
 pullio-data/
+test-results/
+playwright-report/
