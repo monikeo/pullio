@@ -62,10 +62,12 @@ export function isPrivateAddress(address: string): boolean {
   if (groups.slice(0, 5).every((group) => group === 0) && (groups[5] === 0xffff || groups[5] === 0)) {
     return isPrivateIpv4(embeddedIpv4(groups, 6));                                         // ::ffff:a.b.c.d / ::a.b.c.d
   }
-  if (groups[0] === 0x64 && groups[1] === 0xff9b) return isPrivateIpv4(embeddedIpv4(groups, 6)); // NAT64
+  if (groups[0] === 0x64 && groups[1] === 0xff9b) return groups[2] === 1 || isPrivateIpv4(embeddedIpv4(groups, 6)); // NAT64 (64:ff9b:1::/48 is local use)
   if (groups[0] === 0x2002) return isPrivateIpv4(embeddedIpv4(groups, 1));                 // 6to4
   if ((groups[0] & 0xfe00) === 0xfc00) return true;                                         // fc00::/7 unique local
   if ((groups[0] & 0xffc0) === 0xfe80) return true;                                         // fe80::/10 link-local
+  if ((groups[0] & 0xffc0) === 0xfec0) return true;                                         // fec0::/10 old site-local
+  if (groups[0] === 0x2001 && groups[1] === 0) return true;                                 // Teredo tunnels
   if ((groups[0] & 0xff00) === 0xff00) return true;                                         // multicast
   if (groups[0] === 0x2001 && groups[1] === 0x0db8) return true;                            // documentation
   return false;

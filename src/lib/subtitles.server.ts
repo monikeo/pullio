@@ -1,6 +1,6 @@
-import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { runTool } from './processes.server';
 
 export interface SubtitleTrackInfo {
   lang: string;
@@ -70,6 +70,7 @@ export interface SubtitleDownloadOptions {
   format: 'srt' | 'vtt';
   workDirectory: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 /** Download one subtitle track through yt-dlp and convert it to SRT or WebVTT. Returns the file path. */
@@ -77,7 +78,7 @@ export async function downloadSubtitle(options: SubtitleDownloadOptions): Promis
   if (!isValidSubtitleLanguage(options.lang)) throw new Error('Choose a valid subtitle language.');
   await fs.mkdir(options.workDirectory, { recursive: true });
   const args = [
-    '--skip-download', '--no-playlist', '--no-warnings', '--socket-timeout', '30',
+    '--skip-download', '--no-playlist', '--playlist-items', '1', '--no-warnings', '--socket-timeout', '30',
     options.auto ? '--write-auto-subs' : '--write-subs',
     '--sub-langs', options.lang,
     '--sub-format', `${options.format}/vtt/srt/best`,
@@ -86,19 +87,7 @@ export async function downloadSubtitle(options: SubtitleDownloadOptions): Promis
     '-o', path.join(options.workDirectory, 'subtitle.%(ext)s'),
     '--', options.url,
   ];
-  const stderr = await new Promise<string>((resolve, reject) => {
-    const child = spawn(options.executable, args, { windowsHide: true });
-    let errorText = '';
-    child.stdout.resume();
-    child.stderr.on('data', (chunk) => { errorText = (errorText + chunk.toString()).slice(-8000); });
-    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('Subtitle download timed out. Retry in a moment.')); }, options.timeoutMs ?? 120_000);
-    child.once('error', (error) => { clearTimeout(timer); reject(error); });
-    child.once('close', (code) => {
-      clearTimeout(timer);
-      if (code === 0) resolve(errorText);
-      else reject(new Error(errorText.split(/\r?\n/).find((line) => line.startsWith('ERROR:'))?.replace(/^ERROR:\s*/, '') || 'The subtitle track could not be downloaded.'));
-    });
-  });
+  const { stderr } = await runTool(options.executable, args, { timeoutMs: options.timeoutMs ?? 120_000, maxBytes: 4 * 1024 * 1024, signal: options.signal });
   const files = await fs.readdir(options.workDirectory);
   const preferred = files.find((name) => name.endsWith(`.${options.format}`)) || files.find((name) => /\.(vtt|srt|ass|ttml|srv\d|json3)$/i.test(name));
   if (!preferred) throw new Error(/no subtitles|there are no/i.test(stderr) ? 'This video has no subtitles in that language.' : 'The subtitle track could not be downloaded.');

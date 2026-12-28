@@ -1,5 +1,5 @@
-import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import { runTool } from './processes.server';
 
 export interface EngineStatus {
   ytDlp: { available: boolean; version: string | null; path: string };
@@ -9,13 +9,12 @@ export interface EngineStatus {
   lastUpdate: { at: number; ok: boolean; message: string; from: string | null; to: string | null } | null;
 }
 
-function run(file: string, args: string[], timeout: number): Promise<{ stdout: string; stderr: string; code: number }> {
-  return new Promise((resolve) => {
-    execFile(file, args, { timeout, maxBuffer: 2 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
-      const code = error ? (typeof (error as NodeJS.ErrnoException & { code?: unknown }).code === 'number' ? Number((error as any).code) : 1) : 0;
-      resolve({ stdout: String(stdout || ''), stderr: String(stderr || error?.message || ''), code });
-    });
-  });
+async function run(file: string, args: string[], timeout: number): Promise<{ stdout: string; stderr: string; code: number }> {
+  try {
+    return { ...(await runTool(file, args, { timeoutMs: timeout, maxBytes: 2 * 1024 * 1024 })), code: 0 };
+  } catch (error: any) {
+    return { stdout: '', stderr: String(error?.stderr || error?.message || ''), code: typeof error?.code === 'number' ? error.code : 1 };
+  }
 }
 
 /** Tracks the bundled yt-dlp and FFmpeg binaries and performs in-place yt-dlp updates. */
