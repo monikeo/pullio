@@ -26,7 +26,11 @@
   --accent-text: #050505;
   --accent-gradient: linear-gradient(135deg, #ffffff 0%, #a3a3a3 100%);
   --accent-glow: rgba(255, 255, 255, 0.15);
+  /* The accent when used for small text: lightened for brands that are hard to read on black. */
+  --accent-ink: #ffffff;
 }
+
+[data-provider] { --accent-ink: var(--accent); }
 
 .audio-studio-dialog {
   margin: auto;
@@ -60,14 +64,26 @@
 
 @media (max-width: 1023px) {
   .app-header, .app-bottom-nav { transition: transform 180ms ease-out, opacity 180ms ease-out; }
-  .app-header[data-scroll-hidden="true"] { transform: translate3d(0, -110%, 0); }
-  .app-bottom-nav[data-scroll-hidden="true"] { transform: translate3d(0, 110%, 0); opacity: 0; pointer-events: none; }
-  .app-header:has(:focus-visible), .app-bottom-nav:has(:focus-visible) { transform: translate3d(0, 0, 0); opacity: 1; pointer-events: auto; }
+  [data-nav-hidden] .app-header { transform: translate3d(0, -110%, 0); }
+  [data-nav-hidden] .app-bottom-nav { transform: translate3d(0, 110%, 0); opacity: 0; pointer-events: none; }
+  [data-nav-hidden] .app-header:has(:focus-visible), [data-nav-hidden] .app-bottom-nav:has(:focus-visible) { transform: translate3d(0, 0, 0); opacity: 1; pointer-events: auto; }
 }
+
+.app-header { background-color: rgba(3, 3, 3, 0.4); border-color: rgba(255, 255, 255, 0.04); }
+[data-scrolled] .app-header { background-color: rgba(8, 8, 8, 0.88); border-color: rgba(255, 255, 255, 0.1); }
+@media (min-width: 1024px) { .app-header { transition: background-color 200ms, border-color 200ms; } }
+
+.scroll-top-button { opacity: 0; visibility: hidden; transition: opacity 150ms, visibility 150ms; }
+[data-scrolled-far] .scroll-top-button { opacity: 1; visibility: visible; }
+
+/* Soft background light. A gradient looks the same as a blurred circle and costs the graphics card far less. */
+.page-glow { position: absolute; pointer-events: none; z-index: -10; }
+.page-glow-top { top: calc(-10vw - 90px); right: calc(-10vw - 90px); width: 540px; height: 540px; background: radial-gradient(closest-side, rgba(var(--accent-rgb), 0.08), rgba(var(--accent-rgb), 0.045) 45%, transparent); }
+.page-glow-bottom { bottom: calc(-10vw - 80px); left: calc(-10vw - 80px); width: 480px; height: 480px; background: radial-gradient(closest-side, rgba(79, 70, 229, 0.04), rgba(79, 70, 229, 0.022) 45%, transparent); }
 
 @media (max-width: 359px) {
   .app-bottom-nav > button { min-width: 0; padding-inline: 2px; }
-  .app-bottom-nav > button > span { font-size: 9px; letter-spacing: 0.025em; }
+  .app-bottom-nav > button > span:last-child { font-size: 9px; letter-spacing: 0; }
 }
 
 /* A landscape phone needs document-style scrolling to keep every control
@@ -84,8 +100,9 @@
 [data-provider="youtube"] {
   --accent: #FF0000;
   --accent-rgb: 255, 0, 0;
+  --accent-ink: #ff1a1a;
   --accent-text: #ffffff;
-  --accent-gradient: linear-gradient(135deg, #FF0000 0%, #B30000 100%);
+  --accent-gradient: linear-gradient(135deg, #E60000 0%, #B30000 100%);
   --accent-glow: rgba(255, 0, 0, 0.25);
 }
 
@@ -100,31 +117,33 @@
 [data-provider="facebook"] {
   --accent: #1877F2;
   --accent-rgb: 24, 119, 242;
+  --accent-ink: #2f85f3;
   --accent-text: #ffffff;
-  --accent-gradient: linear-gradient(135deg, #1877F2 0%, #0d53b5 100%);
+  --accent-gradient: linear-gradient(135deg, #1468D8 0%, #0d53b5 100%);
   --accent-glow: rgba(24, 119, 242, 0.25);
 }
 
 [data-provider="instagram"] {
   --accent: #E1306C;
   --accent-rgb: 225, 48, 108;
+  --accent-ink: #e64f82;
   --accent-text: #ffffff;
-  --accent-gradient: linear-gradient(135deg, #833AB4 0%, #FD1D1D 50%, #F56040 100%);
+  --accent-gradient: linear-gradient(135deg, #833AB4 0%, #D61F4F 50%, #C2410C 100%);
   --accent-glow: rgba(225, 48, 108, 0.25);
 }
 
 [data-provider="bilibili"] {
   --accent: #00A1D6;
   --accent-rgb: 0, 161, 214;
-  --accent-text: #ffffff;
-  --accent-gradient: linear-gradient(135deg, #00A1D6 0%, #00779e 100%);
+  --accent-text: #050505;
+  --accent-gradient: linear-gradient(135deg, #00A1D6 0%, #008bb8 100%);
   --accent-glow: rgba(0, 161, 214, 0.25);
 }
 
 [data-provider="twitter"] {
   --accent: #1DA1F2;
   --accent-rgb: 29, 161, 242;
-  --accent-text: #ffffff;
+  --accent-text: #050505;
   --accent-gradient: linear-gradient(135deg, #1DA1F2 0%, #0d8ddb 100%);
   --accent-glow: rgba(29, 161, 242, 0.25);
 }
@@ -132,23 +151,23 @@
 [data-provider="reddit"] {
   --accent: #FF4500;
   --accent-rgb: 255, 69, 0;
-  --accent-text: #ffffff;
-  --accent-gradient: linear-gradient(135deg, #FF4500 0%, #cc3700 100%);
+  --accent-text: #050505;
+  --accent-gradient: linear-gradient(135deg, #FF4500 0%, #F04000 100%);
   --accent-glow: rgba(255, 69, 0, 0.25);
 }
 
 [data-provider="soundcloud"] {
   --accent: #FF5500;
   --accent-rgb: 255, 85, 0;
-  --accent-text: #ffffff;
-  --accent-gradient: linear-gradient(135deg, #FF5500 0%, #cc4400 100%);
+  --accent-text: #050505;
+  --accent-gradient: linear-gradient(135deg, #FF5500 0%, #E64D00 100%);
   --accent-glow: rgba(255, 85, 0, 0.25);
 }
 
 [data-provider="vimeo"] {
   --accent: #1AB7EA;
   --accent-rgb: 26, 183, 234;
-  --accent-text: #ffffff;
+  --accent-text: #050505;
   --accent-gradient: linear-gradient(135deg, #1AB7EA 0%, #1193bd 100%);
   --accent-glow: rgba(26, 183, 234, 0.25);
 }
@@ -156,7 +175,7 @@
 [data-provider="douyin"] {
   --accent: #FE2C55;
   --accent-rgb: 254, 44, 85;
-  --accent-text: #ffffff;
+  --accent-text: #050505;
   --accent-gradient: linear-gradient(135deg, #FE2C55 0%, #25F4EE 100%);
   --accent-glow: rgba(254, 44, 85, 0.28);
 }
@@ -164,6 +183,7 @@
 [data-provider="pinterest"] {
   --accent: #E60023;
   --accent-rgb: 230, 0, 35;
+  --accent-ink: #ec405a;
   --accent-text: #ffffff;
   --accent-gradient: linear-gradient(135deg, #E60023 0%, #ad001a 100%);
   --accent-glow: rgba(230, 0, 35, 0.25);
@@ -173,7 +193,7 @@
   --accent: #FF2442;
   --accent-rgb: 255, 36, 66;
   --accent-text: #ffffff;
-  --accent-gradient: linear-gradient(135deg, #FF2442 0%, #FF6079 100%);
+  --accent-gradient: linear-gradient(135deg, #DE1F3A 0%, #C81B34 100%);
   --accent-glow: rgba(255, 36, 66, 0.28);
 }
 
@@ -202,6 +222,16 @@ body::before {
 
 /* Shared glass surface treatment; component utilities can still set radius. */
 @layer components {
+  /* Same look as .glass-panel without the live blur, for lists with many cards. */
+  .glass-card {
+    background: rgba(10, 10, 10, 0.8);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 10px;
+    box-shadow: 0 8px 24px 0 rgba(0, 0, 0, 0.35);
+    transition: border-color 0.2s ease;
+  }
+  .glass-card:hover { border-color: rgba(var(--accent-rgb), 0.2); }
+
   .glass-panel {
     isolation: isolate;
     background: rgba(10, 10, 10, 0.65);
@@ -219,20 +249,98 @@ body::before {
   }
 }
 
-/* Shimmer pulse effect */
-@keyframes shimmer {
-  0% {
-    background-position: -200% 0;
-  }
-  100% {
-    background-position: 200% 0;
-  }
+/* Shimmer pulse effect. Only moves a layer, so it costs no repainting. */
+@keyframes shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+
+.animate-shimmer { position: relative; overflow: hidden; }
+.animate-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(var(--accent-rgb), 0.55), transparent);
+  animation: shimmer 1.8s infinite linear;
 }
 
-.animate-shimmer {
-  background: linear-gradient(90deg, rgba(255,255,255,0.03) 25%, rgba(255,255,255,0.08) 50%, rgba(255,255,255,0.03) 75%);
-  background-size: 200% 100%;
-  animation: shimmer 1.8s infinite linear;
+/* Panels and messages appear with a short fade. */
+@keyframes fade-in { from { opacity: 0; transform: translateY(10px); } }
+.fade-in { animation: fade-in 220ms ease-out; }
+/* The first heading only moves: starting it invisible would delay the first paint. */
+@keyframes hero-in { from { transform: translateY(10px); } }
+.hero-in { animation: hero-in 300ms cubic-bezier(0.16, 1, 0.3, 1); }
+
+/* Progress bars slide a full-width layer instead of changing the width. */
+.progress-fill { background: linear-gradient(to right, var(--accent), #6366f1); transition: transform 200ms linear; }
+
+/* Short messages at the bottom of the window */
+.app-toast-region {
+  position: fixed;
+  z-index: 50;
+  bottom: calc(5rem + env(safe-area-inset-bottom));
+  left: 1rem;
+  right: 1rem;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+.app-toast {
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.625rem 1rem;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 10px;
+  background: #0c0c0c;
+  color: #ffffff;
+  font-size: 0.75rem;
+  font-weight: 700;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.6);
+  animation: fade-in 180ms ease-out;
+}
+@media (min-width: 1024px) { .app-toast-region { bottom: 2rem; right: 2rem; justify-content: flex-end; } }
+
+.drop-zone:has(input:focus-visible) { outline: 2px solid var(--accent-ink); outline-offset: 3px; }
+
+/* Accent colour behind small text, such as a selected tab */
+.accent-fill { background: var(--accent-gradient); color: var(--accent-text); }
+
+/* Modal windows. The browser keeps focus inside a <dialog> and blocks the page behind it. */
+.app-dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(42rem, calc(100% - 1.5rem));
+  max-width: none;
+  height: fit-content;
+  max-height: min(90dvh, calc(100dvh - 1.5rem));
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  color: #F3F4F6;
+  background: #0A0A0A;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 14px;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.6);
+}
+.app-dialog[open] { animation: dialog-in 160ms ease-out; }
+.app-dialog::backdrop { background: rgba(0, 0, 0, 0.8); }
+.app-dialog.max-w-lg { width: min(32rem, calc(100% - 1.5rem)); }
+.app-dialog.max-w-md { width: min(28rem, calc(100% - 1.5rem)); }
+.app-dialog.preview-dialog { width: min(56rem, calc(100% - 1.5rem)); }
+@keyframes dialog-in { from { opacity: 0; transform: translateY(12px) scale(0.98); } }
+
+/* Long lists: the browser skips layout and painting for rows that are off screen. */
+.track-row, .history-row, .transfer-card, .converter-row { content-visibility: auto; flex-shrink: 0; }
+.track-row { contain-intrinsic-size: auto 70px; }
+.history-row { contain-intrinsic-size: auto 82px; }
+.transfer-card { contain-intrinsic-size: auto 190px; }
+.converter-row { contain-intrinsic-size: auto 90px; }
+
+/* Touch screens: comfortable targets, and text fields large enough that iOS does not zoom the page. */
+@media (pointer: coarse) {
+  button, select, summary, a.touch-target, label.touch-target { min-height: 44px; min-width: 44px; }
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"]), textarea, select { min-height: 44px; font-size: 16px; }
+  input[type="range"] { min-height: 44px; }
 }
 
 /* Accent Button */
@@ -285,9 +393,13 @@ body::before {
 
 /* Accessibility: Universal Focus Ring */
 *:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--accent-ink);
   outline-offset: 2px;
 }
+
+/* The link field sits inside a rounded box, so the box shows the focus instead of the field. */
+.link-field:has(input:focus-visible) { outline: 2px solid var(--accent-ink); outline-offset: 1px; }
+.link-field input:focus-visible { outline: none; }
 
 /* Accessibility: Reduced Motion Support */
 @media (prefers-reduced-motion: reduce) {
