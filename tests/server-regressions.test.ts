@@ -38,6 +38,13 @@ test('an engine that dies without a reason gets a clear message, not its last lo
   assert.equal(classifyMediaError(describeEngineFailure('[PYI-1:ERROR] fwrite: No space left on device')).category, 'DISK_FULL');
 });
 
+test('a downloads folder that cannot be written is explained', () => {
+  const error = classifyMediaError('ERROR: Unable to create directory [WinError 183] Cannot create a file when that file already exists: C:\\data\\downloads', 'youtube');
+  assert.match(error.message, /cannot write to its downloads folder/);
+  // A full disk also fails while writing and keeps its own message.
+  assert.equal(classifyMediaError('ERROR: unable to write data: [Errno 28] No space left on device', 'youtube').category, 'DISK_FULL');
+});
+
 test('a server with an old Python, or none, is told what to install', () => {
   for (const stderr of ['ImportError: You are using an unsupported version of Python. Only Python versions 3.11 and above are supported by yt-dlp', "/usr/bin/env: ‘python3’: No such file or directory", 'env: python3: No such file or directory']) {
     const error = classifyMediaError(Object.assign(new Error('The tool exited with code 1.'), { stderr, code: 1 }), 'youtube');

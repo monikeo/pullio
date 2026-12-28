@@ -58,6 +58,10 @@ export function classifyMediaError(rawError: string | Error | any, provider = 'g
     return { category: 'ENGINE_MISSING', message: 'The download engine (yt-dlp) needs Python 3.11 or newer on the server. Install it as python3, then retry.', retryable: false };
   }
 
+  if (/unable to create directory|unable to open for writing|read-only file system/.test(str)) {
+    return { category: 'UNKNOWN', message: 'The server cannot write to its downloads folder. Check that the folder exists and can be written to, then retry.', retryable: false };
+  }
+
   if (/no space left on device|errno 28|disk full|not enough space on the disk/.test(str)) {
     return { category: 'DISK_FULL', message: 'The server ran out of disk space. Clear finished transfers or free some space, then retry.', retryable: false };
   }

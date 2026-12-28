@@ -29,7 +29,7 @@ A high-performance, self-hosted media extraction and transcoding platform built 
 | Platform | Features Supported | Resolution & Audio Tiers | Notes / Authentication |
 | :--- | :--- | :--- | :--- |
 | **YouTube** | Videos, Shorts, Playlists, Livestream VoDs | 4K (2160p60), 2K (1440p), 1080p60, 720p, 480p, 360p, 320k MP3 | Uses native multi-client extraction. Node 22+ runtime passed for signature deciphering. |
-| **Instagram** | Reels, Posts, Stories, Carousel items | 1080p Vertical (1080x1920), 720p, Square 1:1, MP3 | **Needs your Instagram cookies** (`.instagram.com`, including `sessionid`): Instagram now returns empty responses to guests. |
+| **Instagram** | Reels, Posts, Stories, Carousel items | 1080p Vertical (1080x1920), 720p, Square 1:1, MP3 | Some public reels work without sign-in. Others, and all private posts and stories, need your Instagram cookies (`.instagram.com`, including `sessionid`) because Instagram answers guests with empty responses. |
 | **Facebook** | Watch videos, Reels, Mobile shares (`fb.watch`) | HD (1080p/720p), SD (480p/360p), MP3 Audio | Public videos work without sign-in; HD and SD are offered separately. Follows `fb.watch` and `/share/` redirects. |
 | **TikTok** | Watermark-free videos, Audio tracks | 1080p, 720p, 540p, MP3 | Automatic shortlink (`vt.tiktok.com`) redirect resolution. |
 | **Douyin (抖音)** | Video posts, Notes, User shares | Full HD 1080p, 720p, MP3 | Handles `modal_id` links and desktop/mobile shares. **Needs fresh `.douyin.com` cookies** (no login required); exported cookies expire, so re-export when Douyin asks again. |
@@ -111,7 +111,9 @@ npm run build
 npm start
 ```
 
-`dist/server.cjs` is always built in production mode: it serves the compiled `dist/` bundle and never starts the Vite dev server, even when `NODE_ENV` is unset.
+`dist/server.cjs` is always built in production mode: it serves the compiled `dist/client` bundle and never starts the Vite dev server, even when `NODE_ENV` is unset. Only `dist/client` is reachable from a browser. The build also writes compressed copies (`.br`, `.gz`) of its text files, so the server does not compress anything while it runs. Media, ZIP files, and streams are never compressed.
+
+Settings can also be placed in a `.env` file in the project folder (see `.env.example`). Real environment variables win over the file.
 
 ### 4. Run the Checks
 
@@ -123,7 +125,21 @@ npm run lint
 npm test
 ```
 
-`npm test` runs the audio studio suite and the server hardening suite (URL/SSRF validation, cross-site and DNS-rebinding guards, cookie merging, subtitle selection, quality preferences, and an end-to-end API check on temporary storage). Use `npm run test:audio` or `npm run test:server` to run one suite.
+`npm test` runs the audio studio suite and the server suites (URL/SSRF validation, cross-site and DNS-rebinding guards, cookie merging, subtitle selection, quality preferences, process clean-up, conversion settings, error messages, and an end-to-end API check on temporary storage). Use `npm run test:audio` or `npm run test:server` to run one suite.
+
+The browser tests use the real app with sample media and never contact a media site. They need a build and a Playwright browser:
+
+```bash
+npx playwright install chromium
+```
+
+```bash
+npm run build
+```
+
+```bash
+npm run test:e2e
+```
 
 ---
 
@@ -158,8 +174,8 @@ npm test
 
 1. **URL Resolution**: Input links pass through regex extraction, parameter de-tracking (stripping `utm_*`, `igsh`, `si`, `spm_id_from`), and HTTP redirect resolution for shortlinks (`fb.watch`, `vt.tiktok.com`, `b23.tv`, `pin.it`).
 2. **Metadata & Stream Probing**: `yt-dlp` dumps available formats. The format builder filters non-media storyboard tracks (`mhtml`), assesses aspect ratios for vertical versus horizontal orientation, and presents deduplicated resolution options.
-3. **Queue & Concurrency Limiting**: Download requests are queued in memory (`MAX_CONCURRENT_DOWNLOADS = 2`) to prevent IP bans or bot blocks.
-4. **Muxing & Container Normalization**: When separate video and audio streams are selected, FFmpeg muxes the output directly into standard MP4 (`--merge-output-format mp4`). Audio extraction triggers FFmpeg with exact bitrate targeting (`-b:a 320k`).
+3. **Queue & Concurrency Limiting**: Two downloads run at the same time by default (1–4 in Settings) to prevent IP bans or bot blocks. Up to 4 links and 2 playlists are analyzed at once; more wait their turn, and very long waiting lists answer `429`. Requests for the same link share one analysis, and its result is reused for 3 minutes. Closing the page stops work nobody is waiting for.
+4. **Muxing & Container Normalization**: When separate video and audio streams are selected, FFmpeg muxes the output directly into standard MP4 (`--merge-output-format mp4`). MP4 files get AAC sound whenever the site offers it, because several players cannot play Opus inside MP4. Audio extraction triggers FFmpeg with exact bitrate targeting (`-b:a 320k`).
 5. **Real-Time Client Telemetry**: Background worker standard output is parsed for download percentage, transfer speed, and ETA, broadcast to subscribed clients via WebSocket.
 
 ---
@@ -232,7 +248,7 @@ Enqueues a specific format for download.
 ```
 
 #### `GET /api/stream`
-Direct in-browser streaming pipe. Streams media straight to client stdout without storing temporary files on disk.
+Direct in-browser streaming pipe. Streams media straight to client stdout without storing temporary files on disk. Works when the site has one file with picture and sound; YouTube usually keeps them separate, and the answer then explains that the link has to be downloaded instead. `type=audio` works for both. The file name and type follow the data that arrives.
 
 ```
 GET /api/stream?url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3D...&itag=best&type=video
@@ -330,7 +346,8 @@ Pullio has no user accounts. It is designed to run on your own machine (the defa
 
 - **Cross-site protection**: `/api` refuses requests a browser marks `Sec-Fetch-Site: cross-site`, and refuses state-changing requests whose `Origin` does not match the `Host`. WebSocket upgrades from another origin are rejected. Another website open in your browser therefore cannot queue downloads, upload files, replace cookies, or use Pullio as a proxy.
 - **DNS-rebinding protection**: When bound to loopback, only `localhost`, `127.x.x.x`, and `[::1]` host names are accepted (HTTP `421` otherwise). Behind a reverse proxy or custom domain, list your host names in `PULLIO_ALLOWED_HOSTS`.
-- **SSRF protection**: Media, short-link, subtitle, stream, and thumbnail URLs must be HTTP(S) and must not resolve to loopback, private, carrier-grade NAT, link-local/metadata, multicast, or reserved addresses. Short links are followed one hop at a time with each hop checked. The thumbnail proxy validates the address at connect time. yt-dlp follows a site's own redirects, so run Pullio on a network segment without sensitive internal services if you expose it publicly.
+- **SSRF protection**: Media, short-link, subtitle, stream, and thumbnail URLs must be HTTP(S) and must not resolve to loopback, private, carrier-grade NAT, link-local/metadata, multicast, or reserved addresses. Short links are followed one hop at a time with each hop checked. The thumbnail proxy validates the address at connect time. When Pullio is reachable from the network (`HOST` other than loopback), yt-dlp and FFmpeg also go through a small local proxy that checks every connection, including redirects, when it is opened. This is skipped when an `HTTP_PROXY`, `HTTPS_PROXY`, or `ALL_PROXY` variable sends their traffic through your own proxy.
+- **Content security policy**: Production pages run only Pullio's own scripts and connect only to Pullio. Images may come from any site, and only the YouTube, Bilibili, and Vimeo players can be embedded.
 - **No path disclosure**: Download and conversion responses never include server file paths, and conversion progress is only sent to clients that subscribed to that job.
 
 ---
@@ -377,7 +394,7 @@ Server stream response:
 | :--- | :--- | :--- |
 | `PORT` | `3000` | HTTP and WebSocket server port |
 | `HOST` | `127.0.0.1` (`0.0.0.0` on Cloud Run) | Network interface binding. Use `0.0.0.0` in containers. |
-| `NODE_ENV` | `development` | `production` serves the built `dist/` bundle instead of the Vite dev server |
+| `NODE_ENV` | `development` | `production` serves the built `dist/client` bundle instead of the Vite dev server |
 | `PULLIO_ALLOWED_HOSTS` | *(none)* | Comma-separated host names allowed to reach the API, e.g. `media.example.com` or `.example.com` for subdomains. Required when a reverse proxy forwards a public `Host` to a loopback-bound server. |
 | `PULLIO_STORAGE_DIR` | project directory | Root for `downloads/`, `uploads/`, `converted/`, and `pullio-data/`. Use a persistent volume in containers. |
 | `PULLIO_COOKIES_FILE` | `./cookies.txt` | Netscape cookies file used for every yt-dlp call. |
@@ -426,8 +443,10 @@ Build and launch:
 
 ```bash
 docker build -t pullio:latest .
-docker run -d -p 3000:3000 -v pullio_downloads:/app/downloads --name pullio pullio:latest
+docker run -d -p 127.0.0.1:3000:3000 -e PULLIO_STORAGE_DIR=/data -e PULLIO_COOKIES_FILE=/data/cookies.txt -v pullio_data:/data --name pullio pullio:latest
 ```
+
+The `/data` volume keeps downloads, the saved queue, and cookies when the container is replaced. The port is published to this computer only, because Pullio has no login; put an authenticating proxy in front before opening it to a network.
 
 ### Reverse Proxy Configuration (Nginx)
 
@@ -478,7 +497,7 @@ Google periodically tests bot challenge algorithms against datacenter IP address
 - For continuous high-volume operations, provide fresh YouTube session cookies via Settings.
 
 #### 3. Why are 4K (2160p) and 1440p YouTube downloads outputting as MP4?
-YouTube serves high-resolution streams strictly as separate video-only WebM (VP9/AV1) tracks and audio-only Opus streams. Pullio invokes FFmpeg post-download with `--merge-output-format mp4`, automatically merging and remuxing them into a single, universally playable `.mp4` file.
+YouTube serves high-resolution streams as separate video-only tracks (VP9/AV1) and audio-only tracks. Pullio invokes FFmpeg post-download with `--merge-output-format mp4` and joins them with AAC sound into a single `.mp4` file. The picture is not re-encoded, so very old devices may not play VP9 or AV1; choose an `avc1` quality or convert the file for those.
 
 #### 4. File uploads in Converter are rejected
 Only valid media files (audio: `.mp3`, `.wav`, `.flac`, `.aac`, `.m4a`, `.ogg`, `.opus`; video: `.mp4`, `.mkv`, `.webm`, `.mov`, `.avi`, `.flv`, `.wmv`) are permitted. Executables, scripts, HTML files, and double-extension attempts (e.g. `file.php.mp4`) are strictly blocked by the security filter.
@@ -498,13 +517,19 @@ Only valid media files (audio: `.mp3`, `.wav`, `.flac`, `.aac`, `.m4a`, `.ogg`, 
 │   │   ├── ConverterPanel.tsx     # Drag-and-drop batch format transcoder
 │   │   ├── DownloadProgress.tsx   # Active transfer cards and progress bars
 │   │   ├── BatchDownloadModal.tsx # Multi-link analyzer modal
-│   │   ├── SettingsPanel.tsx      # Cookie manager, theme accents, diagnostics
-│   │   └── HistoryPanel.tsx       # Completed transfers history log
+│   │   ├── AudioEnhancerStudio.tsx # Audio Studio
+│   │   ├── SettingsPanel.tsx      # Cookie manager, defaults, engine status
+│   │   ├── HistoryPanel.tsx       # Completed transfers history log
+│   │   ├── Navigation.tsx         # Desktop tabs and phone tab bar
+│   │   └── Dialog.tsx             # Shared modal window (focus, Escape, closing)
 │   ├── lib/               # Utility libraries (security, error mapping, formatting)
 │   ├── store/             # Zustand application state management
 │   ├── App.tsx            # Root application layout and responsive viewports
 │   └── main.tsx           # React entry point
+├── public/                # Icons, manifest, offline page, service worker
+├── tests/                 # Server and audio tests; browser tests in tests/e2e
 ├── server.ts              # Express server, WebSocket engine, yt-dlp & FFmpeg workers
+├── AUDIT.md               # What was tested, fixed, and measured
 ├── cookies.txt            # Local Netscape cookies store (gitignored)
 ├── package.json           # Scripts and dependency specifications
 ├── tsconfig.json          # TypeScript compiler configuration
