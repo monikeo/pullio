@@ -6,7 +6,7 @@
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "display_override": ["window-controls-overlay", "standalone", "minimal-ui"],
+  "display_override": ["standalone", "minimal-ui"],
   "orientation": "any",
   "background_color": "#030303",
   "theme_color": "#030303",
@@ -56,7 +56,7 @@
   "shortcuts": [
     {
       "name": "Downloader",
-      "url": "/",
+      "url": "/?tab=downloader",
       "description": "Start a new media download"
     },
     {
