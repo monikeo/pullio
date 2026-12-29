@@ -145,9 +145,9 @@ Every pull request runs all of this on Windows, Linux, and macOS through GitHub 
 
 ---
 
-## Windows App (test version)
+## Windows App
 
-The same Pullio in its own window, for 64-bit Windows 10 (version 1803 or later) and Windows 11. The installer is one `.exe`, needs no administrator rights, and brings Node, yt-dlp, and FFmpeg with it. There is no public release yet.
+The same Pullio in its own window, for 64-bit Windows 10 (version 1803 or later) and Windows 11. The installer is one `.exe`, needs no administrator rights, and brings Node, yt-dlp, and FFmpeg with it. Download it from the [latest release](https://github.com/monikeo/pullio/releases/latest). The installer has no publisher certificate yet, so Windows can show a warning when you open it.
 
 - **Files**: Finished downloads and conversions are saved to `Downloads\Pullio`. Choose another folder in **Settings → Windows app**. **Show in folder** opens the file's place.
 - **Runs in the background**: Closing the window keeps downloads going; Pullio stays next to the clock. Turn this off, or start Pullio with Windows, in the same settings.
@@ -167,9 +167,9 @@ An update must carry a signature from a key that is built into the installed app
 npm run desktop
 ```
 
-This needs 64-bit Windows, Rust, Microsoft's C++ build tools, and the GitHub command line tool. It stops unless Node is signed by the OpenJS Foundation, FFmpeg has its known checksum, and GitHub confirms that yt-dlp comes from its locked release. Pushing a branch that starts with `feat/desktop` does the same on GitHub (`.github/workflows/desktop.yml`), then installs the app on a clean machine, uses it, updates it, and removes it.
+This needs 64-bit Windows, Rust, Microsoft's C++ build tools, and the GitHub command line tool. It stops unless Node is signed by the OpenJS Foundation, FFmpeg has its known checksum, and GitHub confirms that yt-dlp comes from its locked release. Pushing a branch that starts with `feat/desktop` or `release/` does the same on GitHub (`.github/workflows/desktop.yml`), then installs the app on a clean machine, uses it, updates it, and removes it.
 
-To publish version 1.2.3, set it in `package.json`, build, and sign the installer on your own computer:
+To publish version 1.2.3, set it with `npm version 1.2.3 --no-git-tag-version`, push it as `release/1.2.3`, download the installer from the finished run, and sign it on your own computer:
 
 ```bash
 npx tsx scripts/sign-release.ts <path to Pullio_1.2.3_x64-setup.exe> <private key file>
@@ -591,7 +591,7 @@ The `youtube-dl-exec` package looks up yt-dlp through GitHub's API, which allows
 
 ## License
 
-This project is licensed under the MIT License. You are free to use, modify, and distribute it in accordance with the terms of the license.
+This project is licensed under the [MIT License](LICENSE). You are free to use, modify, and distribute it in accordance with the terms of the license.
 
 ---
 
