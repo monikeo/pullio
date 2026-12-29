@@ -126,7 +126,7 @@ One or two short public links each, analyze + video + audio, without cookies. Re
 | Real iPhone, real Android phone | NOT TESTED | No devices here |
 | Windows 11 server | PASS | Everything above |
 | Linux server | PASS | GitHub Actions on Ubuntu with Python 3.11: lint, build, unit tests, and the browser tests in Chromium and Firefox. Downloads from real sites were not run there |
-| macOS server | NOT TESTED yet | The same checks are set up for macOS. When this was written, they were still waiting for a machine at GitHub; the pull request shows the result |
+| macOS server | PASS | GitHub Actions on a Mac with Python 3.11: lint, build, unit tests, Chromium (28 passed), WebKit (25 passed, 3 skipped). iPhone profile: 24 passed, 3 skipped, and 1 failed because the test expected the wrong file name. That test is corrected and passes in WebKit there; the iPhone profile still has to repeat it. Downloads from real sites were not run there |
 | Docker recipe in the README | NOT TESTED | Docker Desktop does not start on this PC. The old recipe used a system whose Python is too old for yt-dlp; corrected, but not run |
 
 ### Layout and accessibility

@@ -36,27 +36,27 @@ jobs:
         if: ${{ !cancelled() }}
 
   browsers:
-    name: ${{ matrix.browser }} (${{ matrix.name }})
+    name: ${{ matrix.title || matrix.browser }} (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        # "phone" is WebKit with an iPhone screen. WebKit runs on macOS, where it is closest to Safari.
+        # WebKit runs on macOS, where it is closest to Safari. "phone" is WebKit with an iPhone screen.
+        # Both share one machine: GitHub has few Macs, and drops a check that waits too long for one.
         include:
-          - { browser: chromium, name: Windows, os: windows-latest, install: chromium }
-          - { browser: chromium, name: Linux, os: ubuntu-latest, install: chromium }
-          - { browser: chromium, name: macOS, os: macos-latest, install: chromium }
-          - { browser: firefox, name: Linux, os: ubuntu-latest, install: firefox }
-          - { browser: webkit, name: macOS, os: macos-latest, install: webkit }
-          - { browser: phone, name: macOS, os: macos-latest, install: webkit }
+          - { browser: chromium, name: Windows, os: windows-latest }
+          - { browser: chromium, name: Linux, os: ubuntu-latest }
+          - { browser: chromium, name: macOS, os: macos-latest }
+          - { browser: firefox, name: Linux, os: ubuntu-latest }
+          - { browser: webkit, name: macOS, os: macos-latest, title: webkit and phone, also: --project=phone }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
-      - run: npx playwright install --with-deps ${{ matrix.install }}
-      - run: npx playwright test --project=${{ matrix.browser }} --workers=2
+      - run: npx playwright install --with-deps ${{ matrix.browser }}
+      - run: npx playwright test --project=${{ matrix.browser }} ${{ matrix.also }} --workers=2
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ failure() }}
         with:
