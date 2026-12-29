@@ -1,0 +1,279 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import type { IncomingMessage } from 'node:http';
+import path from 'node:path';
+import readline from 'node:readline';
+import type { Readable, Writable } from 'node:stream';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import { writeInOneStep } from './savedFiles.server';
+
+/** What the desktop app hands to the server it starts. */
+export interface DesktopStart {
+  /** Opens the window's session. New at every start. */
+  secret: string;
+  /** Encrypts cookies. Kept by the app under the Windows account's own protection. */
+  key: Buffer;
+  /** Where files go until the person chooses a folder. */
+  downloads: string;
+}
+
+interface DesktopSettings { folder: string; keepRunning: boolean; trayNoticeShown: boolean }
+type Reply = { value?: unknown; error?: string };
+
+const SESSION_COOKIE = 'pullio_window';
+const STATE_KEY = /^(?:pullio|mediagrabber)[\w.-]{0,60}$/;
+const MAX_STATE_BYTES = 6 * 1024 * 1024;
+
+/** Read and remove the desktop settings from the environment, so yt-dlp and FFmpeg never inherit them. */
+export function readDesktopStart(environment: NodeJS.ProcessEnv = process.env): DesktopStart | null {
+  const raw = environment.PULLIO_DESKTOP;
+  delete environment.PULLIO_DESKTOP;
+  if (!raw) return null;
+  let value: any;
+  try { value = JSON.parse(raw); } catch { value = null; }
+  const hex = /^[0-9a-f]{64}$/;
+  if (!hex.test(value?.secret) || !hex.test(value?.key) || typeof value?.downloads !== 'string' || !path.isAbsolute(value.downloads)) throw new Error('The desktop app sent settings this server cannot read. Install Pullio again.');
+  return { secret: value.secret, key: Buffer.from(value.key, 'hex'), downloads: value.downloads };
+}
+
+function sameText(a: string, b: string): boolean {
+  const [first, second] = [a, b].map((text) => crypto.createHash('sha256').update(text).digest());
+  return crypto.timingSafeEqual(first, second);
+}
+
+/**
+ * The connection between this server and the desktop app that started it.
+ *
+ * The page itself gets no access to Windows. It asks this server, which only knows a few fixed
+ * requests, and those go to the app as JSON lines over a pipe that no other program can reach.
+ * The same pipe tells the server to stop: when the app ends in any way, the pipe closes.
+ */
+export class DesktopConnection {
+  readonly settings: DesktopSettings;
+  private readonly session = crypto.randomBytes(32).toString('hex');
+  private readonly startId = crypto.randomUUID();
+  private readonly settingsFile: string;
+  private readonly stateFile: string;
+  private waiting = new Map<string, (reply: Reply) => void>();
+  private state: Record<string, string> = {};
+  private writing: Promise<void> = Promise.resolve();
+  private lastActivity = '';
+
+  constructor(private readonly start: DesktopStart, directory: string, private readonly options: { version: string; stop: () => void; input?: Readable; output?: Writable }) {
+    this.settingsFile = path.join(directory, 'desktop.json'); this.stateFile = path.join(directory, 'window-state.json');
+    const saved = this.readJson(this.settingsFile);
+    this.settings = {
+      folder: typeof saved.folder === 'string' && path.isAbsolute(saved.folder) ? saved.folder : path.join(start.downloads, 'Pullio'),
+      keepRunning: saved.keepRunning !== false, trayNoticeShown: saved.trayNoticeShown === true,
+    };
+    this.state = this.cleanState(this.readJson(this.stateFile)) || {};
+    const lines = readline.createInterface({ input: options.input || process.stdin });
+    lines.on('line', (line) => this.receive(line));
+    lines.on('close', () => { for (const answer of this.waiting.values()) answer({ error: 'Pullio is closing.' }); this.waiting.clear(); options.stop(); });
+  }
+
+  // ── To and from the app ──────────────────────────────────────────────────
+
+  send(message: Record<string, unknown>) {
+    (this.options.output || process.stdout).write(`${JSON.stringify(message)}\n`);
+  }
+
+  /** Tell the app that the window can open. */
+  ready(port: number) { this.send({ type: 'ready', port, ...this.shellSettings() }); }
+
+  /** Report running work, for the tray icon and before quitting. */
+  activity(downloads: number, conversions: number) {
+    const text = `${downloads}/${conversions}`;
+    if (text === this.lastActivity) return;
+    this.lastActivity = text; this.send({ type: 'activity', downloads, conversions });
+  }
+
+  private ask(message: Record<string, unknown>, timeoutMs: number): Promise<Reply> {
+    const id = crypto.randomUUID();
+    return new Promise((resolve) => {
+      const finish = (reply: Reply) => { clearTimeout(timer); this.waiting.delete(id); resolve(reply); };
+      const timer = setTimeout(() => finish({ error: 'Windows did not answer. Try again.' }), timeoutMs);
+      this.waiting.set(id, finish); this.send({ ...message, id });
+    });
+  }
+
+  private receive(line: string) {
+    let message: any;
+    try { message = JSON.parse(line); } catch { return; }
+    if (message?.type === 'reply') this.waiting.get(message.id)?.({ value: message.value, error: typeof message.error === 'string' ? message.error : undefined });
+    else if (message?.type === 'stop') this.options.stop();
+    else if (message?.type === 'tray-notice-shown') this.update({ trayNoticeShown: true });
+  }
+
+  private shellSettings() { return { folder: this.settings.folder, keepRunning: this.settings.keepRunning, trayNotice: !this.settings.trayNoticeShown }; }
+
+  private update(changes: Partial<DesktopSettings>) {
+    Object.assign(this.settings, changes);
+    this.send({ type: 'settings', ...this.shellSettings() });
+    return this.write(this.settingsFile, JSON.stringify(this.settings));
+  }
+
+  // ── The window's session ─────────────────────────────────────────────────
+
+  /** Only the app's own window has the session cookie. Browsers and other programs are refused. */
+  isWindow(request: IncomingMessage): boolean {
+    const cookie = (request.headers.cookie || '').split(';').map((part) => part.trim()).find((part) => part.startsWith(`${SESSION_COOKIE}=`));
+    return Boolean(cookie) && sameText(cookie!.slice(SESSION_COOKIE.length + 1), this.session);
+  }
+
+  /** Everything the window needs before the normal routes. Register this first. */
+  gate() {
+    const router = express.Router();
+    router.get('/desktop/start', (req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
+      if (typeof req.query.key !== 'string' || !sameText(req.query.key, this.start.secret)) return res.status(403).type('text/plain').send('Open Pullio from its own window.');
+      // The port changes at every start, and cookies ignore ports, so an older value is simply replaced.
+      res.cookie(SESSION_COOKIE, this.session, { httpOnly: true, sameSite: 'lax', path: '/' });
+      const link = typeof req.query.url === 'string' ? req.query.url : '';
+      res.redirect(303, link ? `/?url=${encodeURIComponent(link)}` : '/');
+    });
+    router.use((req: Request, res: Response, next: NextFunction) => {
+      if (this.isWindow(req)) return next();
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(403).type('text/plain').send('Open Pullio from its own window.');
+    });
+    return router;
+  }
+
+  /** The start page, with the window's saved settings loaded before the app's own code. */
+  page(indexFile: string) {
+    const router = express.Router();
+    router.get(['/', '/index.html'], async (_req, res, next) => {
+      try {
+        const html = await fs.promises.readFile(indexFile, 'utf8');
+        res.setHeader('Cache-Control', 'no-store');
+        res.type('html').send(html.replace('</head>', '  <script src="/desktop/state.js"></script>\n  </head>'));
+      } catch (error) { next(error); }
+    });
+    router.get('/desktop/state.js', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
+      // The page's own storage starts empty, because the address has a new port each time. A reload keeps what it has.
+      const info = { version: this.options.version };
+      res.type('application/javascript').send(`(() => {
+  window.__PULLIO_DESKTOP__ = ${JSON.stringify(info)};
+  const id = ${JSON.stringify(this.startId)}, saved = ${JSON.stringify(this.state).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029')};
+  try {
+    if (sessionStorage.getItem('pullio_desktop_start') === id) return;
+    localStorage.clear();
+    for (const [name, value] of Object.entries(saved)) localStorage.setItem(name, value);
+    sessionStorage.setItem('pullio_desktop_start', id);
+  } catch {}
+})();\n`);
+    });
+    return router;
+  }
+
+  // ── Requests from the page ───────────────────────────────────────────────
+
+  /** `show` finds a saved file by its transfer ID, saving it again when it was moved or deleted. */
+  api(show: (id: string) => Promise<string>) {
+    const router = express.Router();
+    const failure = (res: Response, error: unknown, status = 500) => res.status(status).json({ error: error instanceof Error ? error.message : String(error) });
+
+    router.get('/', async (_req, res) => {
+      const autostart = await this.ask({ type: 'autostart' }, 5000);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ version: this.options.version, folder: this.settings.folder, keepRunning: this.settings.keepRunning, autostart: autostart.value === true });
+    });
+
+    router.put('/state', express.json({ limit: MAX_STATE_BYTES }), async (req, res) => {
+      const state = this.cleanState(req.body);
+      if (!state) return failure(res, 'These settings cannot be saved.', 400);
+      this.state = state; await this.write(this.stateFile, JSON.stringify(state));
+      res.status(204).end();
+    });
+
+    router.use(express.json({ limit: '16kb' }));
+
+    router.post('/settings', async (req, res) => {
+      const { keepRunning, autostart } = req.body || {};
+      if (![keepRunning, autostart].every((value) => value === undefined || typeof value === 'boolean')) return failure(res, 'Choose on or off.', 400);
+      if (keepRunning !== undefined) await this.update({ keepRunning });
+      let current: Reply = {};
+      if (autostart !== undefined) {
+        current = await this.ask({ type: 'autostart', enabled: autostart }, 10_000);
+        if (current.error || current.value !== autostart) return failure(res, 'Windows did not change this setting. Check Settings > Apps > Startup in Windows.', 502);
+      }
+      res.json({ keepRunning: this.settings.keepRunning, ...(autostart === undefined ? {} : { autostart }) });
+    });
+
+    // The page cannot name a folder itself. Only the Windows dialog can.
+    router.post('/folder', async (_req, res) => {
+      const answer = await this.ask({ type: 'choose-folder', folder: this.settings.folder }, 15 * 60_000);
+      if (answer.error) return failure(res, answer.error, 502);
+      if (typeof answer.value !== 'string' || !path.isAbsolute(answer.value)) return res.json({ folder: this.settings.folder, changed: false });
+      const folder = path.normalize(answer.value); const probe = path.join(folder, `.pullio-${crypto.randomUUID()}.tmp`);
+      try { await fs.promises.writeFile(probe, ''); await fs.promises.rm(probe, { force: true }); } catch {
+        return failure(res, 'Pullio cannot write to that folder. Choose another one.', 400);
+      }
+      await this.update({ folder });
+      res.json({ folder, changed: true });
+    });
+
+    router.post('/show', async (req, res) => {
+      const id = req.body?.id;
+      if (id === undefined) {
+        try { await fs.promises.mkdir(this.settings.folder, { recursive: true }); } catch { return failure(res, 'Your download folder is not available. Choose another folder in Settings.', 404); }
+        this.send({ type: 'open-folder', path: this.settings.folder });
+        return res.status(204).end();
+      }
+      if (typeof id !== 'string' || !/^[\w-]{1,64}$/.test(id)) return failure(res, 'This file is not known.', 400);
+      try { this.send({ type: 'show-file', path: await show(id) }); res.status(204).end(); } catch (error) { failure(res, error, 404); }
+    });
+
+    router.post('/notify', (req, res) => {
+      const text = (value: unknown, length: number) => String(value ?? '').replace(/[\u0000-\u001f]+/g, ' ').trim().slice(0, length);
+      const title = text(req.body?.title, 80);
+      if (!title) return failure(res, 'A notification needs a title.', 400);
+      this.send({ type: 'notify', title, body: text(req.body?.body, 200) });
+      res.status(204).end();
+    });
+    return router;
+  }
+
+  notify(title: string, body: string) { this.send({ type: 'notify', title: title.slice(0, 80), body: body.slice(0, 200) }); }
+
+  /** Resolves when all settings are on disk. */
+  flush() { return this.writing; }
+
+  // ── Files ────────────────────────────────────────────────────────────────
+
+  private cleanState(value: unknown): Record<string, string> | null {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const entries = Object.entries(value);
+    if (entries.length > 50 || !entries.every(([name, text]) => STATE_KEY.test(name) && typeof text === 'string')) return null;
+    return Object.fromEntries(entries) as Record<string, string>;
+  }
+
+  private readJson(file: string): any {
+    try { return JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch { return {}; }
+  }
+
+  private write(file: string, content: string): Promise<void> {
+    this.writing = this.writing.then(() => writeInOneStep(file, content)).catch((error) => console.error(`Could not write ${path.basename(file)}: ${error?.message}`));
+    return this.writing;
+  }
+}
+
+/**
+ * The app's folder is replaced by updates and can be read-only, but yt-dlp updates itself. So a copy
+ * in the data folder is used, and a newer yt-dlp that came with an update of Pullio replaces it.
+ */
+export async function placeEngine(bundled: string, target: string, versionOf: (file: string) => Promise<string | null>): Promise<'kept' | 'copied'> {
+  const marker = `${target}.from`;
+  const stat = await fs.promises.stat(bundled); const id = `${stat.size}:${Math.round(stat.mtimeMs)}`;
+  if (fs.existsSync(target)) {
+    if (await fs.promises.readFile(marker, 'utf8').catch(() => '') === id) return 'kept';
+    const [current, offered] = await Promise.all([versionOf(target), versionOf(bundled)]);
+    if (current && (!offered || current >= offered)) { await fs.promises.writeFile(marker, id); return 'kept'; }
+  }
+  await fs.promises.mkdir(path.dirname(target), { recursive: true });
+  await fs.promises.copyFile(bundled, `${target}.new`); await fs.promises.rename(`${target}.new`, target);
+  await fs.promises.writeFile(marker, id);
+  return 'copied';
+}

@@ -15,7 +15,7 @@
     "lint": "tsc --noEmit",
     "test": "npm run test:audio && npm run test:server",
     "test:audio": "tsx --test tests/audio-enhancement.test.ts",
-    "test:server": "tsx --test tests/server-hardening.test.ts tests/server-regressions.test.ts",
+    "test:server": "tsx --test tests/server-hardening.test.ts tests/server-regressions.test.ts tests/desktop.test.ts",
     "test:e2e": "playwright test --project=chromium"
   },
   "dependencies": {
