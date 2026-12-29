@@ -402,6 +402,8 @@ function forgetAnalyses() { analysisPool.clear(); playlistPool.clear(); return s
 /** Aborts when the client goes away before its answer is ready. */
 function clientSignal(res: express.Response): AbortSignal {
   const controller = new AbortController();
+  // It can be gone already, because the link was checked first.
+  if (res.destroyed) controller.abort();
   res.once('close', () => { if (!res.writableEnded) controller.abort(); });
   return controller.signal;
 }
