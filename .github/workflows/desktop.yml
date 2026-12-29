@@ -43,6 +43,7 @@ jobs:
         run: node scripts/prepare-desktop.mjs
 
       - name: Build the installer
+        id: build
         run: npx tauri build --ci
 
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -69,11 +70,11 @@ jobs:
         run: npx tsx tests/windows/installed-app.ts desktop-results
 
       - name: Build a newer version for the update test
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node tests/windows/build-next.mjs
 
       - name: Update the installed app
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 8
         run: npx tsx tests/windows/app-update.ts desktop-results
 
