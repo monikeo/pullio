@@ -20,6 +20,7 @@ import { detectProviderFromUrl, providerFromExtractor } from './src/lib/provider
 import { assertPublicMediaUrl, isValidMediaUrl, publicOnlyLookup } from './src/lib/netSafety.server';
 import { createApiRequestGuard, isAllowedUpgrade } from './src/lib/requestGuard.server';
 import { MediaEngine } from './src/lib/engine.server';
+import { EngineWorker, EngineWorkerError } from './src/lib/engineWorker.server';
 import { downloadSubtitle, isValidSubtitleLanguage } from './src/lib/subtitles.server';
 import { classifyMediaError, withoutServerDetails } from './src/lib/mediaErrors.server';
 import { extractMediaUrlFromText, normalizeMediaUrl } from './src/lib/mediaUrls';
@@ -357,22 +358,29 @@ const analysisPool = new AnalysisPool<MediaSummary>();
 const playlistPool = new AnalysisPool<{ playlist: any } | { single: MediaSummary }>({ limit: 2, maxWaiting: 12 });
 
 /** Run yt-dlp in a read-only mode and return its first JSON document, retrying network failures over IPv4 once. */
-async function readEngineJson(url: string, args: string[], limits: { timeoutMs: number; maxBytes: number }, signal: AbortSignal, retry = 0): Promise<any> {
+async function readEngineJson(url: string, args: string[], limits: { timeoutMs: number; maxBytes: number }, signal: AbortSignal, retry = 0, useWorker = true): Promise<any> {
   await mediaEngine.waitForIdle();
   const run = await prepareEngineRun(url);
   let succeeded = false;
   try {
-    const { stdout } = await runTool(YT_DLP_PATH, [
+    const engineArgs = [
       ...args, "--no-warnings", "--retries", "3", "--fragment-retries", "3", "--socket-timeout", "30",
       ...(retry > 0 ? ["--force-ipv4"] : []), ...run.args, "--", url,
-    ], { ...limits, signal });
+    ];
+    const answer = useWorker ? await engineWorker.run(engineArgs, { ...limits, signal }) : null;
+    const { stdout } = answer || await runTool(YT_DLP_PATH, engineArgs, { ...limits, signal });
     succeeded = true;
     return parseFirstJson(stdout);
   } catch (err: any) {
+    if (err instanceof EngineWorkerError) {
+      log.warn("YT-DLP", `The ready yt-dlp process could not be used, so a normal run takes over. ${err.message}`);
+      await run.release(false);
+      return readEngineJson(url, args, limits, signal, retry, false);
+    }
     if (retry < 1 && !isAbortError(err) && NETWORK_FAILURE.test(String(err?.stderr || ''))) {
       log.warn("YT-DLP", `Analysis attempt ${retry + 1} failed for ${url}. Retrying over IPv4...`);
       await run.release(false);
-      return readEngineJson(url, args, limits, signal, retry + 1);
+      return readEngineJson(url, args, limits, signal, retry + 1, useWorker);
     }
     throw err;
   } finally {
@@ -663,6 +671,10 @@ const CONVERTED_DIR = storageFolder("converted");
 
 const cookieLeases = new CookieLeases(COOKIES_FILE, path.join(STORAGE_ROOT, 'pullio-data'));
 const savedAnalyses = new SavedAnalyses(path.join(STORAGE_ROOT, 'pullio-data'));
+const engineWorker = new EngineWorker({
+  executable: YT_DLP_PATH, directory: path.join(STORAGE_ROOT, 'pullio-data', 'engine-plugin'), cacheDirectory: path.join(STORAGE_ROOT, 'pullio-data', 'engine-cache'),
+  enabled: process.env.PULLIO_ENGINE_WORKER !== '0',
+});
 
 
 // Allowed media extensions whitelist and dangerous extension blacklist
@@ -1467,13 +1479,16 @@ async function startServer() {
     });
   });
 
+  // The interface calls this when someone is about to enter a link, so yt-dlp is ready by then.
+  app.post("/api/engine/warm", (_req, res) => { engineWorker.warm(); res.status(204).end(); });
+
   // Update yt-dlp in place. Platforms change often; an outdated extractor is the usual cause of failures.
   app.post("/api/engine/update", async (_req, res) => {
     if (activeChildProcesses.size > 0 || activeSubtitleJobs > 0) {
       return res.status(409).json({ error: "Pause or finish active downloads before updating the engine." });
     }
     try {
-      const result = await mediaEngine.update();
+      const result = await mediaEngine.update(() => engineWorker.pause());
       forgetAnalyses();
       log.info("ENGINE", result?.message || "Engine update finished");
       res.status(result?.ok ? 200 : 502).json({ ...result, ...(result?.ok ? {} : { error: result?.message }) });

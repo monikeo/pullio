@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import { cn, extractMediaUrl, detectMediaProvider } from './lib/utils';
 import { ANALYSIS_TIMEOUT_MS, describeQueueResult, extractMediaUrls, openQueuedTransfers, queueLinks } from './lib/batch';
-import { prefersReducedMotion } from './lib/browser';
+import { prefersReducedMotion, warmEngine } from './lib/browser';
 import { getMediaErrorGuidance, mediaErrorNeedsCookies } from './lib/mediaErrors';
 import { ProviderType } from './types';
 
@@ -678,6 +678,7 @@ export default function App() {
                     className="flex-1 bg-transparent border-none outline-none text-white text-base placeholder:text-neutral-400 py-2 px-1 sm:px-2 appearance-none min-w-0 text-ellipsis"
                     value={url}
                     onChange={handleUrlChange}
+                    onFocus={warmEngine}
                     onPaste={handleInputPaste}
                     onKeyDown={handleKeyDown}
                     readOnly={busyAction === 'direct'}

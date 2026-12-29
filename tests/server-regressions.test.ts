@@ -16,10 +16,12 @@ import { DownloadJournal } from '../src/lib/downloadJournal.server';
 import { describeEngineFailure } from '../src/lib/downloadWorker.server';
 import { EgressProxy, needsEgressProxy } from '../src/lib/egressProxy.server';
 import { MediaEngine } from '../src/lib/engine.server';
+import { EngineWorker, EngineWorkerError } from '../src/lib/engineWorker.server';
 import { classifyMediaError, withoutServerDetails } from '../src/lib/mediaErrors.server';
 import { buildMediaFormatList, detectMediaFile, preferMp4Audio, shortQuality } from '../src/lib/mediaFormats.server';
 import { isPrivateAddress } from '../src/lib/netSafety.server';
 import { removeStaleToolFolders, removeToolFolder, runTool, spawnTool, stopProcessTree } from '../src/lib/processes.server';
+import { SavedAnalyses } from '../src/lib/savedAnalyses.server';
 import { contentSecurityPolicy } from '../src/lib/staticFiles.server';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -37,6 +39,62 @@ test('an engine that dies without a reason gets a clear message, not its last lo
   assert.match(silent, /^The download engine stopped before it finished/);
   assert.match(classifyMediaError(describeEngineFailure('WARNING: x\nERROR: [generic] Odd problem')).message, /Odd problem/);
   assert.equal(classifyMediaError(describeEngineFailure('[PYI-1:ERROR] fwrite: No space left on device')).category, 'DISK_FULL');
+});
+
+test('a saved analysis is used for a while, then removed with everything private in it', async (t) => {
+  const directory = temporary('analyses'); t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  let now = 0; const analyses = new SavedAnalyses(directory, { ttlMs: 1000, maxEntries: 2, clock: () => now });
+  const info = { id: 'a', formats: [{ url: 'https://media.example.com/1' }], automatic_captions: { km: [] } }; const files = () => fs.readdirSync(directory);
+  analyses.save('one', info); const file = await analyses.open('one');
+  assert.deepEqual(JSON.parse(fs.readFileSync(file!, 'utf8')), { id: 'a', formats: info.formats });
+  if (process.platform !== 'win32') assert.equal(fs.statSync(file!).mode & 0o077, 0, 'only the server account can read it');
+  for (const skipped of [{ ...info, is_live: true }, { ...info, formats: [] }, { ...info, _type: 'playlist' }, null]) analyses.save('other', skipped);
+  assert.equal(await analyses.open('other'), null); assert.equal(await analyses.open('missing'), null);
+  now = 1000; assert.equal(await analyses.open('one'), null); assert.deepEqual(files(), []);
+  for (const url of ['one', 'two', 'three']) analyses.save(url, info);
+  await sleep(100); assert.equal(await analyses.open('one'), null); assert.equal(files().length, 2);
+  now = 5000; await analyses.removeExpired(); assert.deepEqual(files(), []);
+  analyses.save('one', info); await analyses.clear(); assert.deepEqual(files(), []);
+  analyses.save('one', info); await analyses.open('one'); fs.writeFileSync(path.join(directory, 'cookies.txt'), 'keep');
+  await new SavedAnalyses(directory).cleanUp(); assert.deepEqual(files(), ['cookies.txt'], 'a restart removes only its own files');
+});
+
+test('the ready yt-dlp answers like a normal run, and leads back to one when it fails', { timeout: 120_000 }, async (t) => {
+  const executable = path.resolve('node_modules/youtube-dl-exec/bin', process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp');
+  const directory = temporary('worker'); const workers: EngineWorker[] = [];
+  const site = http.createServer((req, res) => {
+    if (req.url === '/slow.mp4') return;
+    if (req.url !== '/clip.mp4') { res.writeHead(404).end(); return; }
+    res.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': '1000', 'Set-Cookie': 'visit=2; Max-Age=3600' }).end(req.method === 'HEAD' ? undefined : Buffer.alloc(1000));
+  });
+  await new Promise<void>((resolve) => site.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await Promise.all(workers.map((worker) => worker.stop())); site.closeAllConnections(); site.close(); fs.rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); });
+  const make = (options = {}) => { const worker = new EngineWorker({ executable, directory: path.join(directory, 'plugin'), cacheDirectory: path.join(directory, 'cache'), ...options }); workers.push(worker); return worker; };
+  const base = `http://127.0.0.1:${(site.address() as net.AddressInfo).port}`; const limits = { timeoutMs: 60_000, maxBytes: 1024 * 1024 };
+  const args = (name: string, ...more: string[]) => ['--dump-json', '--no-playlist', '--no-warnings', '--retries', '0', ...more, '--', `${base}/${name}`];
+
+  const worker = make(); const cookies = path.join(directory, 'run-cookies.txt'); fs.writeFileSync(cookies, '# Netscape HTTP Cookie File\n');
+  worker.warm(); assert.ok(worker.isRunning);
+  const [answer, second] = await Promise.all([worker.run(args('clip.mp4', '--cookies', cookies), limits), worker.run(args('clip.mp4'), limits)]);
+  assert.equal(second, null, 'a second link at the same time uses a normal run');
+  const normal = await runTool(executable, args('clip.mp4'), limits);
+  const facts = (output: string) => { const info = parseFirstJson(output); return { keys: Object.keys(info).filter((key) => key !== 'cookies').sort(), id: info.id, title: info.title, extractor: info.extractor, formats: info.formats.map((format: any) => [format.format_id, format.url, format.ext]) }; };
+  assert.deepEqual(facts(answer!.stdout), facts(normal.stdout)); assert.match(fs.readFileSync(cookies, 'utf8'), /visit\t2/, 'refreshed cookies are kept');
+  await assert.rejects(worker.run(args('gone.mp4'), limits), (error: any) => error.code === 1 && /HTTP Error 404/.test(error.stderr));
+  assert.ok(worker.isRunning, 'a link that does not exist is no reason to stop');
+
+  const cancel = new AbortController(); setTimeout(() => cancel.abort(), 500);
+  await assert.rejects(worker.run(args('slow.mp4'), { ...limits, signal: cancel.signal }), { name: 'AbortError' }); assert.equal(worker.isRunning, false);
+  await assert.rejects(worker.run(args('slow.mp4'), { ...limits, timeoutMs: 2500 }), /timed out/); assert.equal(worker.isRunning, false);
+  const interrupted = worker.run(args('slow.mp4'), limits); setTimeout(() => void worker.stop(), 2500);
+  await assert.rejects(interrupted, EngineWorkerError);
+  const resume = await worker.pause(); assert.equal(await worker.run(args('clip.mp4'), limits), null, 'it stays closed while yt-dlp is replaced'); resume();
+
+  const short = make({ idleMs: 200 }); assert.ok(await short.run(args('clip.mp4'), limits)); await sleep(1500); assert.equal(short.isRunning, false, 'it closes when nobody needs it');
+  const broken = make({ executable: path.join(directory, 'missing') });
+  for (let index = 0; index < 3; index++) await assert.rejects(broken.run(args('clip.mp4'), limits), EngineWorkerError);
+  assert.equal(await broken.run(args('clip.mp4'), limits), null, 'after three failures it is left alone for a while');
+  assert.equal(await make({ enabled: false }).run(args('clip.mp4'), limits), null);
 });
 
 test('an engine update still works when GitHub limits version lookups', async () => {

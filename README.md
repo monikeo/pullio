@@ -12,7 +12,7 @@ A high-performance, self-hosted media extraction and transcoding platform built 
 - **Resilient Extraction**: Analysis retries once over IPv4 after network failures; transient download errors retry automatically; mirrored and DRM-protected streams are filtered out; and if a stream turns out to be protected at download time, Pullio retries another stream at the same resolution. Errors name the actual cause (sign-in needed, fresh cookies, rate limit, region lock, DRM) with the fix. Pullio does not bypass CAPTCHAs or platform verification.
 - **True Resolution & Aspect-Ratio Preservation**: Intelligent dimension matching that preserves Full HD vertical portrait videos (1080x1920 Instagram Reels & YouTube Shorts) without unintended downscaling, alongside full 4K (2160p), 2K (1440p), 1080p60, 720p, 480p, and 360p stream muxing.
 - **FFmpeg Transcoding & Studio Audio**: Direct extraction and transcoding to MP3 with precision bitrate targeting (320kbps Studio Master, 256kbps High Quality, 128kbps Standard), plus lossless container remuxing to standard MP4 containers.
-- **Local Media Transcoder Suite**: Standalone conversion studio to convert local videos and audio files between MP4, MKV, WebM, MOV, AVI, FLV, WMV, GIF, MP3, WAV, FLAC, AAC, M4A, OGG, and OPUS with custom bitrate presets and CRF controls.
+- **Local Media Transcoder Suite**: Standalone conversion studio to convert local videos and audio files between MP4, MKV, WebM, MOV, AVI, FLV, WMV, GIF, MP3, WAV, FLAC, AAC, M4A, OGG, and OPUS with custom bitrate presets and CRF controls. H.264 videos that are already compact are copied into MP4, MOV, or MKV without encoding, so they keep their full quality. For these three formats, **Fast** encodes with an Intel, NVIDIA, or AMD graphics chip when there is one; the file can be larger. **Smaller file** (the default) uses the processor. When one way fails, Pullio continues with the next one by itself.
 - **Real-Time WebSocket Pipeline**: Zero-polling progress updates broadcast via WebSocket with throttled event emitters (150ms) to ensure smooth 60fps UI rendering during multi-gigabyte transfers.
 - **Zero-Disk In-Browser Streaming**: Direct HTTP stream pipe endpoint (`GET /api/stream`) that streams single-file media directly to the client without intermediate server disk writes. Up to three streams run at once, and a failure before the first byte returns a JSON error instead of an empty file.
 - **One-Click Engine Updates**: **Settings → Download Engine** shows the bundled yt-dlp and FFmpeg versions, how old the yt-dlp release is, and free storage. **Check for update** runs yt-dlp's self-updater against the official stable channel. Updating waits until active downloads are paused or finished, and queued jobs hold until it completes. An outdated extractor is the most common cause of failed downloads.
@@ -177,6 +177,8 @@ Every pull request runs all of this on Windows, Linux, and macOS through GitHub 
 1. **URL Resolution**: Input links pass through regex extraction, parameter de-tracking (stripping `utm_*`, `igsh`, `si`, `spm_id_from`), and HTTP redirect resolution for shortlinks (`fb.watch`, `vt.tiktok.com`, `b23.tv`, `pin.it`).
 2. **Metadata & Stream Probing**: `yt-dlp` dumps available formats. The format builder filters non-media storyboard tracks (`mhtml`), assesses aspect ratios for vertical versus horizontal orientation, and presents deduplicated resolution options.
 3. **Queue & Concurrency Limiting**: Two downloads run at the same time by default (1–4 in Settings) to prevent IP bans or bot blocks. Up to 4 links and 2 playlists are analyzed at once; more wait their turn, and very long waiting lists answer `429`. Requests for the same link share one analysis, and its result is reused for 3 minutes. Closing the page stops work nobody is waiting for.
+   - **Ready yt-dlp:** one yt-dlp process stays open for the next link, starting when the link field is used and closing after 5 idle minutes. It needs about 50–70 MB. It also keeps YouTube's prepared player code in `pullio-data/engine-cache`. If it fails, or is busy with another link, a normal yt-dlp run does the work.
+   - **Reused analysis:** a download that starts within 15 minutes of its analysis uses the saved result instead of looking the link up again. If the site refuses it, Pullio looks the link up again. Saved results are private files in `pullio-data/`, and changing cookies removes them.
 4. **Muxing & Container Normalization**: When separate video and audio streams are selected, FFmpeg muxes the output directly into standard MP4 (`--merge-output-format mp4`). MP4 files get AAC sound whenever the site offers it, because several players cannot play Opus inside MP4. Audio extraction triggers FFmpeg with exact bitrate targeting (`-b:a 320k`).
 5. **Real-Time Client Telemetry**: Background worker standard output is parsed for download percentage, transfer speed, and ETA, broadcast to subscribed clients via WebSocket.
 
@@ -299,14 +301,17 @@ Starts an asynchronous batch conversion pipeline.
     {
       "uploadId": "e5f6g7h8",
       "targetFormat": "mp4",
-      "videoResolution": "1080p"
+      "videoResolution": "1080p",
+      "videoMode": "fast"
     }
   ]
 }
 ```
 
+`videoMode` is optional and applies to MP4, MOV, and MKV: `small` (default) or `fast`.
+
 #### `GET /api/convert/status/:jobId`
-Returns transcoding progress, frame speed, percentage, and ETA.
+Returns transcoding progress, frame speed, percentage, and ETA. `method` says how the file is made: `copy`, `chip`, or `processor`.
 
 #### `GET /api/convert/download/:jobId`
 Downloads the converted media file with appropriate `Content-Disposition` and MIME headers.
@@ -330,6 +335,9 @@ Without a domain, deletes the cookies file. With a domain, removes only that sit
 
 #### `GET /api/engine`
 Returns yt-dlp and FFmpeg versions, `ytDlp.ageDays` (days since the installed yt-dlp release), free/total disk space for the storage directory, the active download count, and the last update result.
+
+#### `POST /api/engine/warm`
+Gets yt-dlp ready because a link is about to be entered. Always answers `204`.
 
 #### `POST /api/engine/update`
 Runs `yt-dlp --update-to stable`. Returns `409` while downloads are active. Queued downloads and new analyses wait for the update to finish. When GitHub's hourly limit on version lookups is used up, Pullio reads the newest version from the yt-dlp release page instead.
@@ -401,6 +409,7 @@ Server stream response:
 | `PULLIO_STORAGE_DIR` | project directory | Root for `downloads/`, `uploads/`, `converted/`, and `pullio-data/`. Use a persistent volume in containers. |
 | `PULLIO_COOKIES_FILE` | `./cookies.txt` | Netscape cookies file used for every yt-dlp call. |
 | `PULLIO_DOWNLOAD_STALL_MS` | `180000` | Fail a transfer after this long without progress (1,000–1,800,000 ms). |
+| `PULLIO_ENGINE_WORKER` | *(on)* | `0` starts yt-dlp separately for every link instead of keeping one process ready. Slower, but uses no memory between links. |
 | `PULLIO_ENABLE_DEMOS` | *(off)* | `1` enables the `demo.pullio.invalid` sample URLs in development only. |
 
 ### Running with PM2 Process Manager
