@@ -1,11 +1,11 @@
 name: Windows app
 
-# Builds the installer on work branches for the desktop app, installs it on a clean test machine and
-# uses it there. Nothing is published: the installer is only attached to the run for a few days.
+# Builds the installer on release branches and on work branches for the desktop app, installs it on a clean
+# test machine and uses it there. Nothing is published: the installer is only attached to the run for a few days.
 on:
   workflow_dispatch:
   push:
-    branches: ['feat/desktop*']
+    branches: ['feat/desktop*', 'release/*']
 
 permissions:
   contents: read
