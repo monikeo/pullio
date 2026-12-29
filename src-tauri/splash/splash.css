@@ -1,0 +1,18 @@
+/* Shown for a moment, until Pullio's server answers. */
+html { color-scheme: dark; }
+body {
+  margin: 0;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  background: #030303;
+  color: #a3a3a3;
+  font: 14px "Segoe UI", system-ui, sans-serif;
+  user-select: none;
+}
+/* A quick start shows no text at all, so nothing flickers. */
+p { margin: 0; opacity: 0; animation: appear 0.3s 0.8s forwards; }
+@keyframes appear { to { opacity: 1; } }
