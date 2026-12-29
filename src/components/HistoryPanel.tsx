@@ -5,10 +5,12 @@ import {
   Search, FileDown, ArrowRight, AudioLines
 } from 'lucide-react';
 import ConfirmButton from './ConfirmButton';
+import ShowInFolder from './ShowInFolder';
 import Thumb from './Thumb';
 import type { DownloadHistoryItem } from '../types';
 import { sanitizeUrl } from '../lib/security';
 import { copyText, saveServerFile, startFileDownload } from '../lib/browser';
+import { desktop } from '../lib/desktop';
 import { useGradualList } from '../lib/useGradualList';
 
 const ICON_BUTTON = "min-h-[36px] min-w-[36px] flex items-center justify-center rounded-[8px] bg-white/5 hover:bg-white/15 text-gray-300 hover:text-white transition-colors border border-white/10 cursor-pointer";
@@ -59,9 +61,11 @@ const HistoryRow = memo(function HistoryRow({ item, onEnhance, onReopen, onDelet
 
         <div className="flex flex-wrap items-center gap-1.5 shrink-0 self-end sm:self-center">
           <button type="button" onClick={() => onEnhance(item)} className={ICON_BUTTON} title="Enhance this download's audio" aria-label={`Enhance audio for ${item.title}`}><AudioLines className="size-3.5" /></button>
-          <button type="button" onClick={() => void saveServerFile(sanitizeUrl(item.downloadUrl)).then(setMessage)} className="px-3 py-2 rounded-[8px] font-bold btn-accent flex items-center justify-center gap-1.5 text-xs uppercase min-h-[36px] cursor-pointer" title="Download file again" aria-label={`Save ${item.title}`}>
-            <Download className="size-3.5" /> Save
-          </button>
+          {desktop
+            ? <ShowInFolder id={item.jobId} name={item.title} className="px-3 py-2 rounded-[8px] font-bold btn-accent flex items-center justify-center gap-1.5 text-xs uppercase min-h-[36px] cursor-pointer" />
+            : <button type="button" onClick={() => void saveServerFile(sanitizeUrl(item.downloadUrl)).then(setMessage)} className="px-3 py-2 rounded-[8px] font-bold btn-accent flex items-center justify-center gap-1.5 text-xs uppercase min-h-[36px] cursor-pointer" title="Download file again" aria-label={`Save ${item.title}`}>
+              <Download className="size-3.5" /> Save
+            </button>}
           {hasSource && <>
             <button type="button" onClick={() => void handleCopy()} className={ICON_BUTTON} title="Copy original URL" aria-label={copied ? 'Copied' : `Copy the link of ${item.title}`}>{copied ? <Check className="size-3.5 text-green-400" /> : <Copy className="size-3.5" />}</button>
             <button type="button" onClick={() => onReopen(sourceUrl)} className={ICON_BUTTON} title="Re-open in Downloader" aria-label={`Open ${item.title} in the downloader`}><ArrowRight className="size-3.5" /></button>

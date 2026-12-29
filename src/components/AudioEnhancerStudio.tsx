@@ -7,6 +7,9 @@ import { AudioEditSettings, DEFAULT_AUDIO_EDIT, fitAudioEdit, fitAudioLoop, form
 import { useAudioEditorPlayback } from '../lib/useAudioEditorPlayback';
 import { useAppStore } from '../store/useAppStore';
 import { validateMediaUpload } from '../lib/security';
+import { desktop } from '../lib/desktop';
+import { saveLocal } from '../lib/localState';
+import ShowInFolder from './ShowInFolder';
 import { AudioPreviewGraph, setAudioPlaybackSettings } from '../lib/audioPreview';
 import { AUDIO_EXPORT_QUALITIES, DEFAULT_AUDIO_ENHANCEMENT, AudioEnhancementSettings, AudioExportFormat, AudioSourceReference, AudioStudioSource, getAudioCleanupSignature, hasAudioCleanup, getAudioToneSettings, validateAudioEnhancement } from '../lib/audioEnhancement';
 
@@ -461,6 +464,7 @@ export default function AudioEnhancerStudio({ source, onClose }: { source: Audio
         convertedFileSize: result.outputFileSize, duration: result.duration, downloadUrl: `/api/convert/download/${jobId}`,
       }]);
       exportJobRef.current = null;
+      if (desktop) return; // The file is already in the download folder.
       const anchor = document.createElement('a');
       anchor.href = `/api/convert/download/${encodeURIComponent(jobId)}`;
       anchor.download = result.outputFileName || '';
@@ -486,7 +490,7 @@ export default function AudioEnhancerStudio({ source, onClose }: { source: Audio
 
   const savePreset = () => {
     try {
-      localStorage.setItem(PRESET_KEY, JSON.stringify(settings));
+      saveLocal(PRESET_KEY, JSON.stringify(settings));
       setSavedPreset({ ...settings });
       setPresetMessage('Your preset is saved on this device.');
     } catch { setPresetMessage('This browser could not save your preset. Your current settings are still available.'); }
@@ -627,7 +631,7 @@ export default function AudioEnhancerStudio({ source, onClose }: { source: Audio
               </div>
             ) : <button type="button" onClick={() => void exportAudio()} disabled={!ready || !cleanupMatches} className="w-full flex items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-bold btn-accent disabled:opacity-40 disabled:cursor-not-allowed"><Download className="size-4" /> {!cleanupMatches ? 'Waiting for cleanup preview' : `Export enhanced ${format.toUpperCase()}`}</button>}
             {exportError && <p role="alert" className="text-xs text-red-300 flex items-start gap-2"><AlertCircle className="size-4 shrink-0" />{exportError}</p>}
-            {exportResult && <div role="status" className="rounded-lg border border-white/15 p-3 text-xs text-neutral-300 space-y-2"><p className="flex items-center gap-2"><Check className="size-4 text-[var(--accent-ink)]" /> Export ready; also saved in your converter queue.</p><a href={`/api/convert/download/${encodeURIComponent(exportResult.jobId)}`} download className="inline-flex gap-2 items-center text-[var(--accent-ink)] underline break-all">Save {exportResult.outputFileName || 'enhanced audio'} ({exportResult.outputFileSize})</a></div>}
+            {exportResult && <div role="status" className="rounded-lg border border-white/15 p-3 text-xs text-neutral-300 space-y-2"><p className="flex items-center gap-2"><Check className="size-4 text-[var(--accent-ink)]" /> {desktop ? 'Export ready and saved to your download folder.' : 'Export ready; also saved in your converter queue.'}</p>{desktop ? <ShowInFolder id={exportResult.jobId} name={exportResult.outputFileName || 'the enhanced audio'} className="inline-flex gap-2 items-center text-[var(--accent-ink)] underline cursor-pointer min-h-[36px]" /> : <a href={`/api/convert/download/${encodeURIComponent(exportResult.jobId)}`} download className="inline-flex gap-2 items-center text-[var(--accent-ink)] underline break-all">Save {exportResult.outputFileName || 'enhanced audio'} ({exportResult.outputFileSize})</a>}</div>}
             {exporting && <p className="text-[11px] text-neutral-400">Closing the studio cancels this export.</p>}
           </footer>
       </div>

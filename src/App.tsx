@@ -11,6 +11,7 @@ import {
 import { cn, extractMediaUrl, detectMediaProvider } from './lib/utils';
 import { ANALYSIS_TIMEOUT_MS, describeQueueResult, extractMediaUrls, openQueuedTransfers, queueLinks } from './lib/batch';
 import { prefersReducedMotion, warmEngine } from './lib/browser';
+import { desktop } from './lib/desktop';
 import { getMediaErrorGuidance, mediaErrorNeedsCookies } from './lib/mediaErrors';
 import { ProviderType } from './types';
 
@@ -414,7 +415,7 @@ export default function App() {
     const standaloneQuery = window.matchMedia('(display-mode: standalone)');
     const syncInstalledState = () => {
       const iosStandalone = (navigator as Navigator & { standalone?: boolean }).standalone === true;
-      setIsPwaInstalled(standaloneQuery.matches || iosStandalone);
+      setIsPwaInstalled(Boolean(desktop) || standaloneQuery.matches || iosStandalone);
     };
     syncInstalledState();
     standaloneQuery.addEventListener?.('change', syncInstalledState);
@@ -448,6 +449,17 @@ export default function App() {
       if (event.data?.type === 'OPEN_TAB' && isTab(event.data.tab)) setActiveTab(event.data.tab);
     };
     navigator.serviceWorker?.addEventListener('message', handleWorkerMessage);
+
+    // The desktop app reports a link opened from another program, and files it put into the download folder.
+    const handleDesktopLink = (event: Event) => { acceptText(String((event as CustomEvent).detail || ''), true); };
+    const handleDesktopSaved = (event: Event) => {
+      const { name, ok } = (event as CustomEvent<{ name: string; ok: boolean }>).detail;
+      showToast(ok ? `Saved ${name} to your download folder` : `${name} could not be saved. Check your download folder in Settings.`);
+    };
+    if (desktop) {
+      window.addEventListener('pullio-link', handleDesktopLink);
+      window.addEventListener('pullio-saved', handleDesktopSaved);
+    }
 
     // 5. Handle PWA Share Target & Query Parameters
     const params = new URLSearchParams(window.location.search);
@@ -488,6 +500,8 @@ export default function App() {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
       navigator.serviceWorker?.removeEventListener('message', handleWorkerMessage);
+      window.removeEventListener('pullio-link', handleDesktopLink);
+      window.removeEventListener('pullio-saved', handleDesktopSaved);
       window.removeEventListener('unhandledrejection', handleUnhandledRejection);
       window.removeEventListener('keydown', handleGlobalKeyDown);
     };

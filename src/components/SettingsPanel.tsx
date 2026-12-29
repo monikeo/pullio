@@ -6,8 +6,10 @@ import {
   FileText, X, Bell
 } from 'lucide-react';
 import ConfirmButton from './ConfirmButton';
+import DesktopSettingsCard from './DesktopSettingsCard';
 import EngineStatusCard from './EngineStatusCard';
 import type { UserPreferences } from '../types';
+import { desktop } from '../lib/desktop';
 import { NotificationAccess, notificationAccess, requestNotificationAccess } from '../lib/notifications';
 
 interface CookieStatus {
@@ -247,7 +249,7 @@ export default function SettingsPanel({ onShowInstallHelp }: { onShowInstallHelp
         </div>
 
         {/* PWA / App Installation Card */}
-        <div className="p-5 rounded-[12px] bg-gradient-to-br from-indigo-500/10 via-purple-500/5 to-transparent border border-indigo-500/20 relative overflow-hidden">
+        {desktop ? <DesktopSettingsCard /> : <div className="p-5 rounded-[12px] bg-gradient-to-br from-indigo-500/10 via-purple-500/5 to-transparent border border-indigo-500/20 relative overflow-hidden">
           <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
             <div className="flex items-start gap-3">
               <div className="size-10 rounded-[10px] bg-indigo-500/20 border border-indigo-500/30 flex items-center justify-center text-indigo-400 shrink-0">
@@ -281,7 +283,7 @@ export default function SettingsPanel({ onShowInstallHelp }: { onShowInstallHelp
               </button>
             )}
           </div>
-        </div>
+        </div>}
 
         <EngineStatusCard />
 
@@ -484,7 +486,7 @@ export default function SettingsPanel({ onShowInstallHelp }: { onShowInstallHelp
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             <div className="p-4 rounded-[10px] bg-white/5 border border-white/5 flex flex-col gap-2 sm:col-span-2 lg:col-span-3">
               <label htmlFor="filename-template" className="text-xs font-bold text-white block">Custom Filename Template</label>
-              <p className="text-[11px] text-gray-400">Choose how completed downloads are named in your browser.</p>
+              <p className="text-[11px] text-gray-400">{desktop ? 'Choose how completed downloads are named in your download folder.' : 'Choose how completed downloads are named in your browser.'}</p>
               <div className="flex flex-col sm:flex-row gap-2">
                 <input
                   id="filename-template"
@@ -546,7 +548,7 @@ export default function SettingsPanel({ onShowInstallHelp }: { onShowInstallHelp
             {/* Server Queue Limit */}
             <div className="p-4 rounded-[10px] bg-white/5 border border-white/5 flex flex-col gap-2">
               <label htmlFor="max-concurrent-downloads" className="text-xs font-bold text-white block">Maximum Concurrent Downloads</label>
-              <p className="text-[11px] text-gray-400">Limit how many jobs run at once. Applies to this server and its open sessions.</p>
+              <p className="text-[11px] text-gray-400">Limit how many jobs run at once.{desktop ? '' : ' Applies to this server and its open sessions.'}</p>
               <select
                 id="max-concurrent-downloads"
                 value={preferences.maxConcurrentDownloads}

@@ -10,6 +10,8 @@ import { cn } from '../lib/utils';
 import { TargetMediaFormat, ConversionItem } from '../types';
 import { validateMediaUpload, sanitizeFilename, sanitizeUrl } from '../lib/security';
 import { newId, startFileDownload } from '../lib/browser';
+import { desktop, fileIdOf } from '../lib/desktop';
+import ShowInFolder from './ShowInFolder';
 
 const VIDEO_FORMATS: { format: TargetMediaFormat; label: string; desc: string }[] = [
   { format: 'mp4', label: 'MP4', desc: 'Universal H.264 + AAC' },
@@ -55,6 +57,8 @@ const VIDEO_MODES = [
   { value: 'fast', label: 'Fast', hint: 'Uses the graphics chip if there is one. The file can be larger.' },
 ] as const;
 const hasVideoModes = (format: TargetMediaFormat) => ['mp4', 'mov', 'mkv'].includes(format);
+/** On a personal computer speed matters more than size. A server is shared, so there the smaller file stays the default. */
+const DEFAULT_VIDEO_MODE = desktop ? 'fast' : 'small';
 
 /** Uploads and conversion requests that are running. Kept outside the panel, so changing tabs does not lose them. */
 const runningUploads = new Map<string, XMLHttpRequest>();
@@ -236,7 +240,7 @@ export default function ConverterPanel() {
               qualityPreset: options.qualityPreset,
               videoResolution: options.videoResolution,
               audioBitrate: options.audioBitrate,
-              ...(hasVideoModes(options.targetFormat) && options.videoMode ? { videoMode: options.videoMode } : {}),
+              ...(hasVideoModes(options.targetFormat) ? { videoMode: options.videoMode || DEFAULT_VIDEO_MODE } : {}),
             }],
           }),
         });
@@ -423,7 +427,9 @@ export default function ConverterPanel() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-              {completedCount > 0 && (
+              {completedCount > 0 && (desktop ? (
+                <ShowInFolder className="flex-1 sm:flex-none px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold uppercase tracking-wider transition-colors flex items-center justify-center gap-1.5 cursor-pointer border border-white/10 whitespace-nowrap" />
+              ) : (
                 <button
                   type="button"
                   onClick={handleDownloadAll}
@@ -432,7 +438,7 @@ export default function ConverterPanel() {
                   <Download className="size-3.5 text-green-400" />
                   Download All ({completedCount})
                 </button>
-              )}
+              ))}
 
               <button
                 type="button"
@@ -594,7 +600,10 @@ export default function ConverterPanel() {
                       )}
 
                       {/* Action Button: Convert, Download, or Status */}
-                      {item.status === 'completed' && item.downloadUrl ? (
+                      {item.status === 'completed' && item.downloadUrl ? desktop ? (
+                        <ShowInFolder id={fileIdOf(item.downloadUrl)} name={item.convertedFileName || item.fileName}
+                          className="touch-target px-3.5 py-1.5 min-h-[36px] rounded-xl bg-green-500/20 hover:bg-green-500/30 border border-green-500/40 text-green-300 text-xs font-bold uppercase tracking-wider transition-colors flex items-center gap-1.5 cursor-pointer shadow-md" />
+                      ) : (
                         <a
                           href={sanitizeUrl(item.downloadUrl)}
                           download={sanitizeFilename(item.convertedFileName || 'media')}
@@ -739,7 +748,7 @@ export default function ConverterPanel() {
                               <span className="text-[11px] font-bold uppercase text-neutral-400 tracking-wider">Encoding:</span>
                               <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Video encoding">
                                 {VIDEO_MODES.map((mode) => {
-                                  const isSelected = (item.options.videoMode || 'small') === mode.value;
+                                  const isSelected = (item.options.videoMode || DEFAULT_VIDEO_MODE) === mode.value;
                                   return (
                                     <button
                                       key={mode.value}
@@ -756,7 +765,7 @@ export default function ConverterPanel() {
                                   );
                                 })}
                               </div>
-                              <span className="text-xs text-neutral-400">{VIDEO_MODES.find((mode) => mode.value === (item.options.videoMode || 'small'))!.hint}</span>
+                              <span className="text-xs text-neutral-400">{VIDEO_MODES.find((mode) => mode.value === (item.options.videoMode || DEFAULT_VIDEO_MODE))!.hint}</span>
                             </div>
                           )}
 
