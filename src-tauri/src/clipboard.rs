@@ -24,7 +24,8 @@ use windows_sys::{
         },
         UI::WindowsAndMessaging::{
             CreateWindowExW, DestroyWindow, DispatchMessageW, GetForegroundWindow, GetMessageW,
-            GetWindowThreadProcessId, PostThreadMessageW, HWND_MESSAGE, MSG, WM_CLIPBOARDUPDATE, WM_QUIT,
+            GetWindowThreadProcessId, KillTimer, PostThreadMessageW, SetTimer, HWND_MESSAGE, MSG,
+            WM_CLIPBOARDUPDATE, WM_QUIT, WM_TIMER,
         },
     },
 };
@@ -33,6 +34,10 @@ use windows_sys::{
 const UNICODE_TEXT: u32 = 13;
 /// A link is shorter, also with its title. The server uses the same limit.
 const MAX_LENGTH: usize = 2000;
+/// Many programs copy in two steps, and the second one fails while someone else reads. So the text is
+/// read when nothing has changed for this many milliseconds.
+const PAUSE: u32 = 250;
+const PAUSE_TIMER: usize = 1;
 
 /// Watches the clipboard until it is dropped.
 pub struct Watcher {
@@ -61,10 +66,24 @@ pub fn watch(report: impl Fn(String) + Send + 'static) -> Option<Watcher> {
             let _ = started.send(GetCurrentThreadId());
             let mut message = MSG::default();
             while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
-                if message.message != WM_CLIPBOARDUPDATE {
-                    DispatchMessageW(&message);
-                } else if let Some(text) = copied_link(window) {
-                    report(text);
+                match message.message {
+                    // Someone who copies a link in Pullio itself does not need an offer.
+                    WM_CLIPBOARDUPDATE if is_own_window_in_front() => {
+                        KillTimer(window, PAUSE_TIMER);
+                    }
+                    // This also restarts a pause that is still running.
+                    WM_CLIPBOARDUPDATE => {
+                        SetTimer(window, PAUSE_TIMER, PAUSE, None);
+                    }
+                    WM_TIMER => {
+                        KillTimer(window, PAUSE_TIMER);
+                        if let Some(text) = copied_link(window) {
+                            report(text);
+                        }
+                    }
+                    _ => {
+                        DispatchMessageW(&message);
+                    }
                 }
             }
             RemoveClipboardFormatListener(window);
@@ -75,16 +94,17 @@ pub fn watch(report: impl Fn(String) + Send + 'static) -> Option<Watcher> {
     start.recv().ok().map(|thread| Watcher { thread })
 }
 
+fn is_own_window_in_front() -> bool {
+    let mut program = 0;
+    // SAFETY: `program` outlives the call. Without a window in front, it stays 0.
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut program) };
+    program == std::process::id()
+}
+
 /// The copied text, when it may be read and has a web address in it.
 ///
 /// SAFETY: `window` must belong to the calling thread.
 unsafe fn copied_link(window: *mut c_void) -> Option<String> {
-    let mut program = 0;
-    GetWindowThreadProcessId(GetForegroundWindow(), &mut program);
-    // Someone who copies a link in Pullio itself does not need an offer.
-    if program == std::process::id() {
-        return None;
-    }
     // Password managers mark what they copy with these names.
     let private = [w!("ExcludeClipboardContentFromMonitorProcessing"), w!("Clipboard Viewer Ignore")];
     if private.into_iter().any(|name| IsClipboardFormatAvailable(RegisterClipboardFormatW(name)) != 0) {
