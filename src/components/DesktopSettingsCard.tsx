@@ -11,8 +11,9 @@ function UpdateRow({ first }: { first: UpdateStatus }) {
   const isBusy = update.phase === 'checking' || update.phase === 'downloading';
 
   useEffect(() => {
-    if (!isBusy) return;
-    const timer = setInterval(() => { desktopRequest<UpdateStatus>('/update').then(setUpdate, () => {}); }, 700);
+    // Pullio also looks by itself, so a result can appear at any time while this page is open.
+    const read = () => { if (isBusy || !document.hidden) desktopRequest<UpdateStatus>('/update').then(setUpdate, () => {}); };
+    const timer = setInterval(read, isBusy ? 700 : 5000);
     return () => clearInterval(timer);
   }, [isBusy]);
 
