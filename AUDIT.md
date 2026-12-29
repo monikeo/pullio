@@ -225,10 +225,53 @@ Old and new versions ran right after each other on the same PC (i7-12700H, Intel
 - **Fallbacks seen working:** a 5120-pixel-wide video that the chip cannot encode was finished by the processor.
 - **Not tested:** NVIDIA and AMD chips, because this PC has neither.
 
-## 6. Still open
+## 6. Windows app (test version, 2026-12-29)
+
+Branch `feat/desktop-app`. GitHub Actions builds the installer, installs it on a clean Windows Server 2025 machine, uses it, updates it, and removes it (`tests/windows`). All 21 checks passed in run 52479463004. That machine runs everything as administrator, so installing without administrator rights is set up but not proven.
+
+| Check on the installed app | Status |
+| :--- | :--- |
+| Install for the current user, start, uninstall; downloaded files stay | PASS |
+| Convert and download with the bundled FFmpeg and yt-dlp; files land in the chosen folder; **Show in folder** | PASS |
+| Folder dialog, also with a Khmer folder name | PASS |
+| Files made by the page (history export) are saved without a question | PASS |
+| Close to the tray, open again, one copy only, `pullio://` links | PASS |
+| Start with Windows on and off, only for the current user | FIXED: running as administrator would have set it for everyone |
+| Settings, history, and cookies after a restart; cookies unreadable on disk | PASS |
+| Server stopped by force: starts again. App stopped by force during a conversion: nothing keeps running | PASS |
+| Install over a running copy | PASS |
+| Unsigned, foreign, changed, and older updates are refused | PASS |
+| **Restart and update**, and updating when quitting | PASS |
+| Updating without an open window | PASS |
+| Real Windows 11 PC: install, download, tray icon and its menu, notification, Fast conversion | Works, as reported by the project's owner on 2026-12-29 |
+| Real Windows 10 PC | NOT TESTED |
+
+| Measurement | Result |
+| :--- | ---: |
+| Installer | 66.6 MB (192 MB installed) |
+| Installing | 6–9 s |
+| First start, later starts | 7.3 s, 0.8–1.4 s |
+| Opening a closed window | 0.4–0.7 s |
+| Memory with an open, idle window | 193 MB (page 103, yt-dlp 56, server 25, window 8) |
+| Memory just after closing the window | 186 MB. The page is freed after 15 minutes and yt-dlp after 5; that state was not measured |
+| Processor when idle | under 1% of one core |
+| From **Restart and update** to the new window | 7–12 s |
+
+**Security**
+
+- The server uses a random port and answers only the app's own window. The page cannot call Windows; four such calls were refused in the installed app.
+- Cookies are encrypted with a key that Windows protects for the account.
+- Updates need an Ed25519 signature over version, size, and SHA-256. They are checked after the download and again right before installing. The matching private key is not in the repository or on GitHub.
+- The build stops unless Node, FFmpeg, and yt-dlp are proven originals.
+- Known problems in packages: 0 in npm. For the 456 Rust packages, only three "no longer maintained" notes, all in a Linux-only part.
+- Not covered: the installer has no publisher certificate, so Windows warns when it is started. Other programs running under the same Windows account can read what the app can read.
+
+## 7. Still open
 
 1. Douyin, XiaoHongShu, Vimeo, and Reddit with real cookies.
 2. The Docker recipe in the README, and downloads from real sites on Linux and macOS.
 3. A real iPhone and a real Android phone: installing, saving a file, sharing a link to Pullio.
 4. Fast conversions on NVIDIA and AMD graphics chips.
+5. The Windows app on a real Windows 10 PC.
+6. For a public release of the Windows app: a publisher certificate for the installer, and the first GitHub release.
 

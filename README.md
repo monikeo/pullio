@@ -145,6 +145,40 @@ Every pull request runs all of this on Windows, Linux, and macOS through GitHub 
 
 ---
 
+## Windows App (test version)
+
+The same Pullio in its own window, for 64-bit Windows 10 (version 1803 or later) and Windows 11. The installer is one `.exe`, needs no administrator rights, and brings Node, yt-dlp, and FFmpeg with it. There is no public release yet.
+
+- **Files**: Finished downloads and conversions are saved to `Downloads\Pullio`. Choose another folder in **Settings → Windows app**. **Show in folder** opens the file's place.
+- **Runs in the background**: Closing the window keeps downloads going; Pullio stays next to the clock. Turn this off, or start Pullio with Windows, in the same settings.
+- **Links**: `pullio://open?url=<encoded link>` opens a link in Pullio. It only looks the link up; a download still needs a click.
+- **Fast conversions** are the default in the app. The web version keeps **Smaller file**.
+- **Your data** is in `%LOCALAPPDATA%\io.github.monikeo.pullio`. Uninstalling keeps downloaded files.
+
+### Updates
+
+Pullio looks for a new release on GitHub once a day, or when you choose **Check for updates**. It downloads the installer and installs it when you quit, or while no window is open and nothing is running. **Restart and update** installs it at once. Turn off **Update automatically** to decide each time. The only thing sent is a normal request to GitHub with Pullio's version number.
+
+An update must carry a signature from a key that is built into the installed app (`src/lib/updateKeys.json`). The signature covers the version, size, and SHA-256 checksum, and the file is checked again right before it runs. Older versions, changed files, and files signed by anyone else are refused, even if they are on the official release page.
+
+### Build and release
+
+```bash
+npm run desktop
+```
+
+This needs 64-bit Windows, Rust, Microsoft's C++ build tools, and the GitHub command line tool. It stops unless Node is signed by the OpenJS Foundation, FFmpeg has its known checksum, and GitHub confirms that yt-dlp comes from its locked release. Pushing a branch that starts with `feat/desktop` does the same on GitHub (`.github/workflows/desktop.yml`), then installs the app on a clean machine, uses it, updates it, and removes it.
+
+To publish version 1.2.3, set it in `package.json`, build, and sign the installer on your own computer:
+
+```bash
+npx tsx scripts/sign-release.ts <path to Pullio_1.2.3_x64-setup.exe> <private key file>
+```
+
+Attach the installer and the new `update.json` to the GitHub release `v1.2.3`. Never put the private key in the repository or on GitHub, and keep a backup: without it, installed copies cannot be updated.
+
+---
+
 ## Architecture & Workflow
 
 ```
@@ -359,6 +393,7 @@ Pullio has no user accounts. It is designed to run on your own machine (the defa
 - **SSRF protection**: Media, short-link, subtitle, stream, and thumbnail URLs must be HTTP(S) and must not resolve to loopback, private, carrier-grade NAT, link-local/metadata, multicast, or reserved addresses. Short links are followed one hop at a time with each hop checked. The thumbnail proxy validates the address at connect time. When Pullio is reachable from the network (`HOST` other than loopback), yt-dlp and FFmpeg also go through a small local proxy that checks every connection, including redirects, when it is opened. This is skipped when an `HTTP_PROXY`, `HTTPS_PROXY`, or `ALL_PROXY` variable sends their traffic through your own proxy.
 - **Content security policy**: Production pages run only Pullio's own scripts and connect only to Pullio. Images may come from any site, and only the YouTube, Bilibili, and Vimeo players can be embedded.
 - **No path disclosure**: Download and conversion responses never include server file paths, and conversion progress is only sent to clients that subscribed to that job.
+- **Windows app**: The server uses a random port and answers only the app's own window, which gets a new secret at every start. The page has no direct access to Windows: it can only ask the server for a few fixed things, such as opening the folder dialog. Saved cookies are encrypted with a key that Windows protects for your account. Updates need a valid signature (see [Updates](#updates)).
 
 ---
 
@@ -541,7 +576,9 @@ The `youtube-dl-exec` package looks up yt-dlp through GitHub's API, which allows
 │   ├── App.tsx            # Root application layout and responsive viewports
 │   └── main.tsx           # React entry point
 ├── public/                # Icons, manifest, offline page, service worker
-├── tests/                 # Server and audio tests; browser tests in tests/e2e
+├── src-tauri/             # Windows app: window, tray icon, installer
+├── scripts/               # Prepare the Windows app and sign its releases
+├── tests/                 # Server and audio tests; browser tests in tests/e2e, installed app in tests/windows
 ├── server.ts              # Express server, WebSocket engine, yt-dlp & FFmpeg workers
 ├── AUDIT.md               # What was tested, fixed, and measured
 ├── cookies.txt            # Local Netscape cookies store (gitignored)

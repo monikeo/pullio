@@ -78,6 +78,8 @@ import type { AudioStudioSource } from '../lib/audioEnhancement';
 import { DOWNLOAD_STAGE_LABELS, DownloadStage } from '../lib/downloads';
 import { notifyInBackground } from '../lib/notifications';
 import { startFileDownload } from '../lib/browser';
+import { desktop } from '../lib/desktop';
+import { removeLocal, saveLocal } from '../lib/localState';
 
 let recoveryRequest: Promise<void> | null = null;
 let reconnectAttempts = 0;
@@ -95,7 +97,7 @@ function markRecorded(jobId: string) {
   recordedDownloadIds.add(jobId);
   // The server holds at most 500 transfers, so older IDs can never be sent again.
   for (const id of recordedDownloadIds) { if (recordedDownloadIds.size <= 1000) break; recordedDownloadIds.delete(id); }
-  try { localStorage.setItem(RECORDED_KEY, JSON.stringify([...recordedDownloadIds])); } catch {}
+  try { saveLocal(RECORDED_KEY, JSON.stringify([...recordedDownloadIds])); } catch {}
 }
 
 function rememberCompletedDownload(job: DownloadState, autoSave = false) {
@@ -106,7 +108,8 @@ function rememberCompletedDownload(job: DownloadState, autoSave = false) {
     timestamp: job.updatedAt || Date.now(), downloadUrl: `/api/files/${job.jobId}`, container: job.targetContainer,
   });
   markRecorded(job.jobId);
-  if (autoSave && !autoSavedDownloadIds.has(job.jobId) && Object.keys(store.activeJobs).length <= 1) {
+  // The desktop app has already put the file into the download folder.
+  if (autoSave && !desktop && !autoSavedDownloadIds.has(job.jobId) && Object.keys(store.activeJobs).length <= 1) {
     autoSavedDownloadIds.add(job.jobId);
     startFileDownload(`/api/files/${job.jobId}`);
   }
@@ -266,7 +269,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   activeTab: savedActiveTab(),
-  setActiveTab: (activeTab) => { set({ activeTab }); try { localStorage.setItem('pullio_active_tab', activeTab); } catch {} },
+  setActiveTab: (activeTab) => { set({ activeTab }); try { saveLocal('pullio_active_tab', activeTab); } catch {} },
   audioStudioSource: null,
   setAudioStudioSource: (audioStudioSource) => set({ audioStudioSource }),
 
@@ -322,20 +325,20 @@ export const useAppStore = create<AppState>((set, get) => ({
     const updated = [sanitized, ...get().downloadHistory.filter(h => h.id !== sanitized.id)].slice(0, 100);
     set({ downloadHistory: updated });
     try {
-      localStorage.setItem('mediagrabber_history', JSON.stringify(updated));
+      saveLocal('mediagrabber_history', JSON.stringify(updated));
     } catch {}
   },
   deleteHistoryItem: (id) => {
     const updated = get().downloadHistory.filter(h => h.id !== id);
     set({ downloadHistory: updated });
     try {
-      localStorage.setItem('mediagrabber_history', JSON.stringify(updated));
+      saveLocal('mediagrabber_history', JSON.stringify(updated));
     } catch {}
   },
   clearHistory: () => {
     set({ downloadHistory: [] });
     try {
-      localStorage.removeItem('mediagrabber_history');
+      removeLocal('mediagrabber_history');
     } catch {}
   },
 
@@ -344,20 +347,20 @@ export const useAppStore = create<AppState>((set, get) => ({
     const updated = { ...get().preferences, ...updates };
     set({ preferences: updated });
     try {
-      localStorage.setItem('mediagrabber_prefs', JSON.stringify(updated));
+      saveLocal('mediagrabber_prefs', JSON.stringify(updated));
     } catch {}
   },
   resetPreferences: () => {
     const defaults = sanitizeUserPreferences(null);
     set({ preferences: defaults });
     try {
-      localStorage.setItem('mediagrabber_prefs', JSON.stringify(defaults));
+      saveLocal('mediagrabber_prefs', JSON.stringify(defaults));
     } catch {}
   },
 
   pwaInstallPrompt: null,
   setPwaInstallPrompt: (pwaInstallPrompt) => set({ pwaInstallPrompt }),
-  isPwaInstalled: false,
+  isPwaInstalled: Boolean(desktop),
   setIsPwaInstalled: (isPwaInstalled) => set({ isPwaInstalled }),
   triggerInstall: async () => {
     const prompt = get().pwaInstallPrompt;

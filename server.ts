@@ -28,13 +28,20 @@ import { AnalysisPool, MediaSummary, isPlaylistUrl, parseFirstJson, platformArgs
 import { detectMediaFile, preferMp4Audio, shortQuality } from './src/lib/mediaFormats.server';
 import { AUDIO_TARGETS, ConversionPlan, MediaProbe, MediaTracks, VideoChip, VideoMode, conversionErrorMessage, conversionPlans, lowerPriority, parseMediaProbe, parseMediaTracks, usesH264 } from './src/lib/conversion.server';
 import { CookieLeases } from './src/lib/cookieLease.server';
-import { SavedAnalyses } from './src/lib/savedAnalyses.server';
+import { CookieStore } from './src/lib/cookieStore.server';
+import { DesktopConnection, placeEngine, readDesktopStart } from './src/lib/desktop.server';
+import { SavedFiles, saveErrorMessage } from './src/lib/savedFiles.server';
+import { SavedAnalyses, SavedAnalysis } from './src/lib/savedAnalyses.server';
 import { EgressProxy, needsEgressProxy } from './src/lib/egressProxy.server';
 import { isAbortError, removeStaleToolFolders, removeToolFolder, runTool, spawnTool, stopAllProcesses, stopProcessTree } from './src/lib/processes.server';
 import { contentSecurityPolicy, createClientHandler } from './src/lib/staticFiles.server';
 
+// The desktop app starts this same server for one window. Null for the web version.
+const desktopStart = readDesktopStart();
+// There, the standard output carries messages to the app, so the log goes to the error output.
+if (desktopStart) globalThis.console = new console.Console(process.stderr, process.stderr);
 // Optional settings from .env; variables that are already set keep their value.
-try { process.loadEnvFile(path.join(process.cwd(), '.env')); } catch {}
+else try { process.loadEnvFile(path.join(process.cwd(), '.env')); } catch {}
 
 const APP_VERSION = (() => {
   try { return JSON.parse(fs.readFileSync(path.join(process.cwd(), 'package.json'), 'utf8')).version || '0.0.0'; } catch { return '0.0.0'; }
@@ -43,19 +50,20 @@ const APP_VERSION = (() => {
 // Path to static ffmpeg binary directory
 const FFMPEG_DIR = ffmpegPath ? path.dirname(ffmpegPath) : "";
 
-// Path to the bundled yt-dlp binary shipped with youtube-dl-exec
-const YT_DLP_PATH = path.join(
-  process.cwd(),
-  "node_modules",
-  "youtube-dl-exec",
-  "bin",
-  process.platform === "win32" ? "yt-dlp.exe" : "yt-dlp"
-);
+const STORAGE_ROOT = path.resolve(process.env.PULLIO_STORAGE_DIR || process.cwd());
+
+// Path to the bundled yt-dlp binary shipped with youtube-dl-exec. The desktop app brings its own.
+const BUNDLED_YT_DLP = process.env.PULLIO_YT_DLP ? path.resolve(process.env.PULLIO_YT_DLP) : '';
+const YT_DLP_NAME = process.platform === "win32" ? "yt-dlp.exe" : "yt-dlp";
+const YT_DLP_PATH = BUNDLED_YT_DLP
+  ? path.join(STORAGE_ROOT, 'pullio-data', 'engine', YT_DLP_NAME)
+  : path.join(process.cwd(), "node_modules", "youtube-dl-exec", "bin", YT_DLP_NAME);
 
 const mediaEngine = new MediaEngine(YT_DLP_PATH, ffmpegPath || null);
 
 // Optional Netscape cookies file for content accessible to the account that owns the session.
-const COOKIES_FILE = path.resolve(process.env.PULLIO_COOKIES_FILE || path.join(process.cwd(), "cookies.txt"));
+const COOKIES_FILE = desktopStart ? path.join(STORAGE_ROOT, 'pullio-data', 'cookies.sealed') : path.resolve(process.env.PULLIO_COOKIES_FILE || path.join(process.cwd(), "cookies.txt"));
+const cookieStore = new CookieStore(COOKIES_FILE, desktopStart?.key ?? null, (message) => log.warn("AUTH", message));
 
 /** Resolve short links (fb.watch, v.douyin.com, xhslink.com, pin.it, b23.tv, vt.tiktok.com, etc.) by following HTTP redirects */
 function isShortMediaLink(value: string): boolean {
@@ -185,12 +193,11 @@ let lastSanitizedMtime = 0;
 
 /** Sanitizes on-disk cookies.txt to guarantee pure Latin-1 / ASCII compliance and eliminate UnicodeEncodeError */
 function sanitizeExistingCookiesFile(): void {
-  if (!fs.existsSync(COOKIES_FILE)) return;
   try {
-    const stats = fs.statSync(COOKIES_FILE);
-    if (stats.mtimeMs === lastSanitizedMtime && lastSanitizedMtime > 0) return;
+    const stats = cookieStore.stamp();
+    if (!stats || stats.mtimeMs === lastSanitizedMtime && lastSanitizedMtime > 0) return;
 
-    const raw = fs.readFileSync(COOKIES_FILE, "utf-8");
+    const raw = cookieStore.read();
     const sanitized = sanitizeCookieContent(raw);
     const lines = sanitized.split(/[\r\n]+/);
     const cleanLines = lines.map(line => {
@@ -211,8 +218,8 @@ function sanitizeExistingCookiesFile(): void {
     const normalizedResult = result.trim();
 
     if (normalizedResult !== normalizedRaw) {
-      fs.writeFileSync(COOKIES_FILE, result, "utf-8");
-      lastSanitizedMtime = fs.statSync(COOKIES_FILE).mtimeMs;
+      cookieStore.write(result);
+      lastSanitizedMtime = cookieStore.stamp()?.mtimeMs ?? 0;
       log.info("AUTH", "Auto-sanitized existing cookies.txt for ASCII Latin-1 compliance");
     } else {
       lastSanitizedMtime = stats.mtimeMs;
@@ -295,29 +302,22 @@ function mergeCookieContent(existing: string, incoming: string): string {
 
 /** Remove every cookie for a site (the domain and its subdomains). Returns the number removed. */
 function removeCookieDomain(domain: string): number {
-  if (!fs.existsSync(COOKIES_FILE)) return 0;
   const target = domain.replace(/^\./, "").toLowerCase();
-  const lines = cookieLines(fs.readFileSync(COOKIES_FILE, "utf-8"));
+  const lines = cookieLines(cookieStore.read());
   const kept = lines.filter(line => { const d = cookieLineDomain(line)!; return d !== target && !d.endsWith(`.${target}`); });
-  if (!kept.length) fs.unlinkSync(COOKIES_FILE);
-  else writeCookiesFile(COOKIE_FILE_HEADER + kept.join("\n") + "\n");
+  if (!kept.length) cookieStore.remove();
+  else cookieStore.write(COOKIE_FILE_HEADER + kept.join("\n") + "\n");
   return lines.length - kept.length;
-}
-
-function writeCookiesFile(content: string) {
-  const temporary = `${COOKIES_FILE}.${process.pid}.tmp`;
-  fs.writeFileSync(temporary, content, { encoding: "utf-8", mode: 0o600 });
-  fs.renameSync(temporary, COOKIES_FILE);
 }
 
 /** Return status and summary of active cookies.txt configuration */
 function getCookiesSummary() {
-  if (!fs.existsSync(COOKIES_FILE)) {
+  const stats = cookieStore.stamp();
+  if (!stats) {
     return { configured: false, size: 0, domains: [] as string[], cookieCount: 0, updatedAt: null as number | null };
   }
   try {
-    const stats = fs.statSync(COOKIES_FILE);
-    const lines = cookieLines(fs.readFileSync(COOKIES_FILE, "utf-8"));
+    const lines = cookieLines(cookieStore.read());
     const domainSet = new Set<string>(lines.map(line => cookieLineDomain(line)!));
     return {
       configured: lines.length > 0,
@@ -378,7 +378,7 @@ async function readEngineJson(url: string, args: string[], limits: { timeoutMs: 
       return readEngineJson(url, args, limits, signal, retry, false);
     }
     if (retry < 1 && !isAbortError(err) && NETWORK_FAILURE.test(String(err?.stderr || ''))) {
-      log.warn("YT-DLP", `Analysis attempt ${retry + 1} failed for ${url}. Retrying over IPv4...`);
+      log.warn("YT-DLP", `Analysis attempt ${retry + 1} failed for ${new URL(url).hostname}. Retrying over IPv4...`);
       await run.release(false);
       return readEngineJson(url, args, limits, signal, retry + 1, useWorker);
     }
@@ -656,9 +656,9 @@ function serveMockSingleVideo(res: any, provider: string, url: string) {
   });
 }
 
-const PORT = Number(process.env.PORT) || 3000;
-const HOST = process.env.HOST || (process.env.K_SERVICE ? "0.0.0.0" : "127.0.0.1");
-const STORAGE_ROOT = path.resolve(process.env.PULLIO_STORAGE_DIR || process.cwd());
+// The desktop app is reachable from this computer only, on a free port that Windows picks at every start.
+const PORT = desktopStart ? 0 : Number(process.env.PORT) || 3000;
+const HOST = desktopStart ? "127.0.0.1" : process.env.HOST || (process.env.K_SERVICE ? "0.0.0.0" : "127.0.0.1");
 // Paths of stored files are compared as text, so a linked folder is resolved once, here.
 function storageFolder(name: string): string {
   const folder = path.join(STORAGE_ROOT, name);
@@ -669,8 +669,12 @@ const DOWNLOADS_DIR = storageFolder("downloads");
 const UPLOADS_DIR = storageFolder("uploads");
 const CONVERTED_DIR = storageFolder("converted");
 
-const cookieLeases = new CookieLeases(COOKIES_FILE, path.join(STORAGE_ROOT, 'pullio-data'));
-const savedAnalyses = new SavedAnalyses(path.join(STORAGE_ROOT, 'pullio-data'));
+const cookieLeases = new CookieLeases(cookieStore, path.join(STORAGE_ROOT, 'pullio-data'));
+const savedAnalyses = new SavedAnalyses(path.join(STORAGE_ROOT, 'pullio-data'), { key: desktopStart?.key });
+const savedFiles = desktopStart ? new SavedFiles(path.join(STORAGE_ROOT, 'pullio-data', 'saved-files.json')) : null;
+let stopServer: () => void = () => process.exit(0);
+let openPages = () => 0;
+const desktop = desktopStart ? new DesktopConnection(desktopStart, path.join(STORAGE_ROOT, 'pullio-data'), { version: APP_VERSION, stop: () => stopServer(), openPages: () => openPages() }) : null;
 const engineWorker = new EngineWorker({
   executable: YT_DLP_PATH, directory: path.join(STORAGE_ROOT, 'pullio-data', 'engine-plugin'), cacheDirectory: path.join(STORAGE_ROOT, 'pullio-data', 'engine-cache'),
   enabled: process.env.PULLIO_ENGINE_WORKER !== '0',
@@ -783,6 +787,7 @@ function broadcastConvertUpdate(jobId: string, force = false) {
     return;
   }
   lastConvertBroadcastTime.set(jobId, now);
+  if (force) reportActivity();
 
   // Only clients that subscribed to this job receive it, and server file paths are never sent.
   const payload = JSON.stringify({ type: "convert-progress", job: publicConversionJob(job) });
@@ -954,6 +959,8 @@ async function processConversionJob(jobId: string) {
         job.eta = "00:00";
         job.outputFileSize = formatBytes(size);
         job.outputBytes = size;
+        // Previews of the audio studio are not results.
+        if (!job.studioPurpose || job.studioPurpose === 'enhancement') await saveToFolder(jobId, outputPath, job.outputFileName || `converted.${targetExt}`);
         broadcastConvertUpdate(jobId, true);
         log.info("CONVERT", `Conversion job ${jobId} completed (${plan.method}). Size: ${job.outputFileSize}`);
         return;
@@ -1148,6 +1155,7 @@ function broadcastJobUpdate(jobId: string, force = false) {
   if (!job) return;
   job.updatedAt = Date.now();
   persistDownloadQueue(force);
+  if (force) reportActivity();
 
   const now = Date.now();
   const lastTime = lastBroadcastTime.get(jobId) || 0;
@@ -1185,12 +1193,47 @@ function publicErrorMessage(error: unknown, fallback: string): string {
   return (error as NodeJS.ErrnoException)?.code || !text ? fallback : text;
 }
 
+/** Desktop app only: put a finished file into the chosen folder. A problem there never fails the job. */
+async function saveToFolder(id: string, source: string, name: string): Promise<void> {
+  if (!savedFiles || !desktop) return;
+  try {
+    const file = await savedFiles.save(id, source, desktop.settings.folder, name);
+    // The page announces its own files. Without a window, someone else has to.
+    if (!openPages() && desktop.wantsNotices()) desktop.notify('Your file is ready', path.basename(file));
+  } catch (error) {
+    log.error("DESKTOP", `Could not save ${id} to the download folder`, error);
+    desktop.notify('File not saved', saveErrorMessage(error));
+  }
+}
+
+/** Desktop app only: the saved file of a transfer or conversion, saved again when it is no longer there. */
+async function savedFileOf(id: string): Promise<string> {
+  const saved = savedFiles!.find(id);
+  if (saved) return saved;
+  const download = jobQueue.get(id); const conversion = conversionJobs.get(id);
+  const source = download?.status === 'completed' ? download.filePath : conversion?.status === 'completed' ? conversion.outputPath : undefined;
+  if (!source || !await touchFile(source)) throw new Error('This file is no longer in your folder. Download it again from its link.');
+  const name = download ? download.outputFileName || makeDownloadFileName(download, path.extname(source)) : conversion!.outputFileName || path.basename(source);
+  try { return await savedFiles!.save(id, source, desktop!.settings.folder, name); } catch (error) { throw new Error(saveErrorMessage(error)); }
+}
+
+/** Desktop app only: running work, for the tray icon and the question before quitting. */
+function reportActivity() {
+  if (!desktop) return;
+  let conversions = 0;
+  for (const job of conversionJobs.values()) if (job.status === 'queued' || job.status === 'converting') conversions++;
+  desktop.activity(activeDownloadsCount + pendingDownloadQueue.length, conversions);
+}
+
 const MIN_FREE_BYTES = 200 * 1024 * 1024;
 const MAX_WAITING_CONVERSIONS = 200;
 const MAX_SOCKETS = 200;
 
 async function startServer() {
-  await Promise.all([recoverDownloadQueue(), cookieLeases.cleanUp(), savedAnalyses.cleanUp(), removeStaleToolFolders()]);
+  await Promise.all([
+    recoverDownloadQueue(), cookieLeases.cleanUp(), savedAnalyses.cleanUp(), removeStaleToolFolders(),
+    BUNDLED_YT_DLP ? placeEngine(BUNDLED_YT_DLP, YT_DLP_PATH, (file) => new MediaEngine(file, null).getYtDlpVersion()) : undefined,
+  ]);
   if (needsEgressProxy(HOST)) await egressProxy.start();
   const app = express();
   app.disable('x-powered-by');
@@ -1203,13 +1246,14 @@ async function startServer() {
 
   // Initialize WebSocket Server
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+  openPages = () => wss.clients.size;
   wss.on('error', (error) => log.warn("WS", "WebSocket server error", error.message));
-  const guardOptions = { bindHost: HOST, allowedHosts: process.env.PULLIO_ALLOWED_HOSTS };
+  const guardOptions = { bindHost: HOST, allowedHosts: desktop ? undefined : process.env.PULLIO_ALLOWED_HOSTS };
 
   server.on("upgrade", (request, socket, head) => {
     // Vite's own HMR socket uses a separate port; every upgrade here is the progress channel.
     socket.on('error', () => {});
-    const refusal = !isAllowedUpgrade(request, guardOptions) ? '403 Forbidden' : wss.clients.size >= MAX_SOCKETS ? '503 Service Unavailable' : '';
+    const refusal = !isAllowedUpgrade(request, guardOptions) || desktop && !desktop.isWindow(request) ? '403 Forbidden' : wss.clients.size >= MAX_SOCKETS ? '503 Service Unavailable' : '';
     if (refusal) {
       socket.end(`HTTP/1.1 ${refusal}\r\nConnection: close\r\n\r\n`);
       return;
@@ -1295,6 +1339,7 @@ async function startServer() {
         }
       });
       subscribedJobs.clear();
+      desktop?.updateWhenQuiet();
     });
   });
 
@@ -1311,6 +1356,7 @@ async function startServer() {
   });
 
   const clientRoot = isDevelopment ? path.join(process.cwd(), "public") : path.join(process.cwd(), "dist", "client");
+  if (desktop) app.use(desktop.gate(), desktop.page(path.join(clientRoot, 'index.html')));
 
   // Explicit route for Service Worker with no-cache headers to ensure timely updates
   app.get("/sw.js", (_req, res) => {
@@ -1323,6 +1369,7 @@ async function startServer() {
 
   // Block DNS-rebinding hosts and cross-site requests from other websites open in the browser.
   app.use("/api", createApiRequestGuard(guardOptions));
+  if (desktop) app.use('/api/desktop', desktop.api(savedFileOf));
   app.use(express.json({ limit: "2mb" }));
   const archiveTickets = new Map<string, { ids: string[]; expires: number }>();
   let activeArchives = 0;
@@ -2229,8 +2276,7 @@ async function startServer() {
         return res.status(400).json({ error: "No cookies were found. Paste Netscape cookies.txt content or name=value pairs." });
       }
       // Merge so saving one platform's session keeps the others.
-      const existing = fs.existsSync(COOKIES_FILE) ? fs.readFileSync(COOKIES_FILE, "utf-8") : "";
-      writeCookiesFile(mergeCookieContent(existing, formatted));
+      cookieStore.write(mergeCookieContent(cookieStore.read(), formatted));
       lastSanitizedMtime = 0;
       forgetAnalyses();
       log.info("AUTH", "Saved cookies.txt for platform authentication");
@@ -2256,9 +2302,7 @@ async function startServer() {
         log.info("AUTH", `Removed ${removed} cookies for ${domain}`);
         return res.json({ success: true, message: `Removed cookies for ${domain.replace(/^\./, '')}`, removed, ...getCookiesSummary() });
       }
-      if (fs.existsSync(COOKIES_FILE)) {
-        fs.unlinkSync(COOKIES_FILE);
-      }
+      cookieStore.remove();
       log.info("AUTH", "Cleared cookies.txt");
       return res.json({ success: true, message: "Cookies cleared", ...getCookiesSummary() });
     } catch (err: any) {
@@ -2687,7 +2731,9 @@ async function startServer() {
     process.exit(1);
   });
   server.listen(PORT, HOST, () => {
-    console.log(`Server running on http://${HOST}:${PORT}`);
+    const { port } = server.address() as { port: number };
+    console.log(`Server running on http://${HOST}:${port}`);
+    desktop?.ready(port); reportActivity();
     tryProcessNextJob();
   });
   const shutdown = async () => {
@@ -2699,9 +2745,10 @@ async function startServer() {
     pendingConversionQueue.length = 0;
     await stopAllProcesses();
     await Promise.allSettled(activeDownloadWorkers.values());
-    await Promise.all([downloadJournal.flush(), savedAnalyses.clear()]);
+    await Promise.all([downloadJournal.flush(), savedAnalyses.clear(), savedFiles?.flush(), desktop?.flush()]);
     egressProxy.stop(); server.close(); wss.close(); removeToolFolder(); process.exit(0);
   };
+  stopServer = () => void shutdown();
   // SIGHUP also covers closing the console window on Windows.
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.once(signal, () => void shutdown());
 }
@@ -2825,6 +2872,7 @@ async function processDownloadJob(jobId: string) {
   if (!job || job.status !== 'queued') { releaseDownloadSlot(jobId); return; }
   job.status = 'downloading'; job.queuePosition = undefined;
   let run: EngineRun = { args: [], release: async () => {} };
+  let saved: SavedAnalysis | null = null;
   try {
     const demo = isDemoUrl(job.url);
     if (!demo) run = await prepareEngineRun(job.url);
@@ -2861,16 +2909,16 @@ async function processDownloadJob(jobId: string) {
         job.downloadedBytes = size; job.totalBytes = size;
         job.fileSize = formatBytes(job.downloadedBytes); job.bytesDownloaded = job.fileSize;
         job.speed = '0 MB/s'; job.eta = '00:00'; job.error = undefined; job.recoveryMessage = undefined;
-        broadcastJobUpdate(jobId, true);
+        void saveToFolder(jobId, filePath, job.outputFileName).then(() => broadcastJobUpdate(jobId, true));
       },
     });
-    const infoFile = demo ? null : await savedAnalyses.open(job.url);
+    saved = demo ? null : await savedAnalyses.open(job.url);
     if (jobQueue.get(jobId) !== job || job.status !== 'downloading' || shuttingDown) return;
     try {
-      await download(infoFile);
+      await download(saved?.file ?? null);
     } catch (error) {
       // The site can refuse addresses it gave out earlier. Look the link up again before calling it a failure.
-      if (!infoFile || jobQueue.get(jobId) !== job || job.status !== 'downloading' || shuttingDown) throw error;
+      if (!saved || jobQueue.get(jobId) !== job || job.status !== 'downloading' || shuttingDown) throw error;
       log.warn("QUEUE", `Job ${jobId} could not use the saved analysis; looking the link up again. ${String((error as Error)?.message || '').trim().split(/\r?\n/).pop()?.slice(0, 200)}`);
       await savedAnalyses.forget(job.url);
       await run.release(false); run = await prepareEngineRun(job.url);
@@ -2908,8 +2956,9 @@ async function processDownloadJob(jobId: string) {
       setTimeout(() => { if (jobQueue.get(jobId) === job && job.status === 'queued') enqueueDownloadJob(jobId); }, 800);
     } else failJob(jobId, reason.startsWith('This download stopped') ? reason : classified.message);
   } finally {
-    await run.release((job.status as string) === 'completed');
+    await Promise.all([saved?.release(), run.release((job.status as string) === 'completed')]);
     releaseDownloadSlot(jobId);
+    reportActivity();
   }
 }
 
@@ -2938,7 +2987,10 @@ const sweepTimer = setInterval(async () => {
       if (owner && ['downloading', 'queued', 'paused'].includes(owner.status)) continue;
       if (now - stats.mtimeMs > 24 * 60 * 60_000) {
         await fs.promises.unlink(filePath);
-        if (owner?.status === 'completed') {
+        // The desktop app's own copy is in the person's folder and stays there; only the working copy goes.
+        if (owner?.status === 'completed' && savedFiles?.find(owner.jobId)) {
+          jobQueue.delete(owner.jobId); lastBroadcastTime.delete(owner.jobId); wsSubscriptions.delete(owner.jobId); persistDownloadQueue(true);
+        } else if (owner?.status === 'completed') {
           owner.status = 'failed'; owner.stage = 'failed'; owner.error = 'The saved file expired after 24 hours. Retry to download it again.';
           owner.filePath = undefined; owner.fileName = undefined; broadcastJobUpdate(owner.jobId, true);
         }

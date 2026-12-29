@@ -12,6 +12,7 @@ import { AnalysisPool, isPlaylistUrl, parseFirstJson, platformArgs, summarizeMed
 import { getAudioEncoderArgs } from '../src/lib/audioEnhancement';
 import { VideoChip, buildConversionArgs, conversionErrorMessage, conversionPlans, parseMediaProbe, parseMediaTracks } from '../src/lib/conversion.server';
 import { CookieLeases } from '../src/lib/cookieLease.server';
+import { CookieStore } from '../src/lib/cookieStore.server';
 import { DownloadJournal } from '../src/lib/downloadJournal.server';
 import { describeEngineFailure } from '../src/lib/downloadWorker.server';
 import { EgressProxy, needsEgressProxy } from '../src/lib/egressProxy.server';
@@ -45,7 +46,7 @@ test('a saved analysis is used for a while, then removed with everything private
   const directory = temporary('analyses'); t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   let now = 0; const analyses = new SavedAnalyses(directory, { ttlMs: 1000, maxEntries: 2, clock: () => now });
   const info = { id: 'a', formats: [{ url: 'https://media.example.com/1' }], automatic_captions: { km: [] } }; const files = () => fs.readdirSync(directory);
-  analyses.save('one', info); const file = await analyses.open('one');
+  analyses.save('one', info); const file = (await analyses.open('one'))?.file;
   assert.deepEqual(JSON.parse(fs.readFileSync(file!, 'utf8')), { id: 'a', formats: info.formats });
   if (process.platform !== 'win32') assert.equal(fs.statSync(file!).mode & 0o077, 0, 'only the server account can read it');
   for (const skipped of [{ ...info, is_live: true }, { ...info, formats: [] }, { ...info, _type: 'playlist' }, null]) analyses.save('other', skipped);
@@ -229,7 +230,7 @@ test('the queue journal reads the newest state when it writes', async (t) => {
 test('each engine run gets a private cookie copy that is merged back safely', async (t) => {
   const directory = temporary('lease'); t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const file = path.join(directory, 'cookies.txt'); const line = (value: string) => `.example.com\tTRUE\t/\tFALSE\t0\tsid\t${value}\n`;
-  const leases = new CookieLeases(file, path.join(directory, 'private'));
+  const leases = new CookieLeases(new CookieStore(file), path.join(directory, 'private'));
   assert.deepEqual((await leases.lease()).args, [], 'no file, no option');
   fs.writeFileSync(file, line('one'));
   const [good, late, failed] = [await leases.lease(), await leases.lease(), await leases.lease()];

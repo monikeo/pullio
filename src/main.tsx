@@ -2,7 +2,10 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import AppErrorBoundary from './components/AppErrorBoundary';
+import { desktop, keepStateOnDisk } from './lib/desktop';
 import './index.css';
+
+keepStateOnDisk();
 
 // After an update, an open page can ask for a code file that no longer exists. Load the new version once.
 window.addEventListener('vite:preloadError', (event) => {
@@ -13,8 +16,9 @@ window.addEventListener('vite:preloadError', (event) => {
   window.location.reload();
 });
 
-// Register Service Worker for PWA (production only to prevent dev HMR refresh loops)
-if ('serviceWorker' in navigator) {
+// Register Service Worker for PWA (production only to prevent dev HMR refresh loops).
+// The desktop app always has its server, so it needs no offline copy.
+if ('serviceWorker' in navigator && !desktop) {
   if ((import.meta as any).env?.PROD) {
     window.addEventListener('load', () => {
       navigator.serviceWorker.register('/sw.js').catch((err) => {

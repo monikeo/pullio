@@ -1,11 +1,13 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAppState } from '../store/useAppStore';
 import { DownloadCloud, XCircle, AlertTriangle, CheckCircle2, RefreshCw, Download, ArrowLeft, Pause, Play, ChevronUp, ChevronDown, AudioLines, Archive, Loader2, Info } from 'lucide-react';
+import ShowInFolder from './ShowInFolder';
 import Thumb from './Thumb';
 import type { DownloadState } from '../types';
 import { getMediaErrorGuidance } from '../lib/mediaErrors';
 import { DOWNLOAD_STAGE_LABELS } from '../lib/downloads';
 import { startFileDownload } from '../lib/browser';
+import { desktop } from '../lib/desktop';
 import { useGradualList } from '../lib/useGradualList';
 
 type TransferFilter = 'all' | 'active' | 'paused' | 'failed' | 'completed';
@@ -117,9 +119,11 @@ const TransferCard = memo(function TransferCard({ job, isLastInQueue, isSelected
             <button type="button" onClick={() => onEnhance(job)} className="px-3 py-2 rounded-[6px] bg-white/5 hover:bg-white/10 border border-white/10 text-neutral-200 text-xs font-bold flex items-center gap-1.5 min-h-[36px] cursor-pointer">
               <AudioLines className="size-3.5 text-[var(--accent-ink)]" /> Enhance audio
             </button>
-            <a href={`/api/files/${job.jobId}`} download className="touch-target px-3.5 py-2 rounded-[6px] font-bold text-xs uppercase tracking-wider flex items-center gap-1.5 btn-accent min-h-[36px]">
-              <Download className="size-3.5" /> Save File
-            </a>
+            {desktop
+              ? <ShowInFolder id={job.jobId} name={title} className="touch-target px-3.5 py-2 rounded-[6px] font-bold text-xs uppercase tracking-wider flex items-center gap-1.5 btn-accent min-h-[36px] cursor-pointer" />
+              : <a href={`/api/files/${job.jobId}`} download className="touch-target px-3.5 py-2 rounded-[6px] font-bold text-xs uppercase tracking-wider flex items-center gap-1.5 btn-accent min-h-[36px]">
+                <Download className="size-3.5" /> Save File
+              </a>}
           </div>
         </div>
       )}

@@ -11,11 +11,12 @@
     "build": "npm run clean && vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --define:process.env.NODE_ENV=\\\"production\\\" --outfile=dist/server.cjs",
     "start": "node dist/server.cjs",
     "preview": "vite preview",
+    "desktop": "npm run build && node scripts/prepare-desktop.mjs && tauri build",
     "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
     "lint": "tsc --noEmit",
     "test": "npm run test:audio && npm run test:server",
     "test:audio": "tsx --test tests/audio-enhancement.test.ts",
-    "test:server": "tsx --test tests/server-hardening.test.ts tests/server-regressions.test.ts",
+    "test:server": "tsx --test tests/server-hardening.test.ts tests/server-regressions.test.ts tests/desktop.test.ts tests/updater.test.ts",
     "test:e2e": "playwright test --project=chromium"
   },
   "dependencies": {
@@ -35,6 +36,7 @@
   "devDependencies": {
     "@playwright/test": "1.66.0",
     "@tailwindcss/vite": "^4.1.14",
+    "@tauri-apps/cli": "2.13.1",
     "@types/express": "^4.17.21",
     "@types/multer": "^2.3.0",
     "@types/node": "^22.14.0",
