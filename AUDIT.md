@@ -225,9 +225,9 @@ Old and new versions ran right after each other on the same PC (i7-12700H, Intel
 - **Fallbacks seen working:** a 5120-pixel-wide video that the chip cannot encode was finished by the processor.
 - **Not tested:** NVIDIA and AMD chips, because this PC has neither.
 
-## 6. Windows app (test version, 2026-12-29)
+## 6. Windows app (version 2.2.0, released 2026-12-29)
 
-Branch `feat/desktop-app`. GitHub Actions builds the installer, installs it on a clean Windows Server 2025 machine, uses it, updates it, and removes it (`tests/windows`). All 21 checks passed in run 52479463004. That machine runs everything as administrator, so installing without administrator rights is set up but not proven.
+GitHub Actions builds the installer, installs it on a clean Windows Server 2025 machine, uses it, updates it, and removes it (`tests/windows`). All 21 checks passed for the released 2.2.0 installer in run 52493894604. That machine runs everything as administrator; installing without administrator rights was only tried on the real Windows 11 PC below.
 
 | Check on the installed app | Status |
 | :--- | :--- |
@@ -243,7 +243,10 @@ Branch `feat/desktop-app`. GitHub Actions builds the installer, installs it on a
 | Unsigned, foreign, changed, and older updates are refused | PASS |
 | **Restart and update**, and updating when quitting | PASS |
 | Updating without an open window | PASS |
-| Real Windows 11 PC: install, download, tray icon and its menu, notification, Fast conversion | Works, as reported by the project's owner on 2026-12-29 |
+| Real Windows 11 PC: install, download, tray icon and its menu, notification, Fast conversion | Works in 2.1.0 (test build), as reported by the project's owner on 2026-12-29 |
+| Public release: download without signing in, checksum, signature | PASS |
+| The updater against the real release: 2.1.0 finds, downloads, and accepts 2.2.0; 2.2.0 finds nothing newer | PASS. Run outside the installed app |
+| Installing an update from the real release in the installed app | NOT TESTED. The checks above use a local stand-in for GitHub's download page |
 | Real Windows 10 PC | NOT TESTED |
 
 | Measurement | Result |
@@ -252,8 +255,8 @@ Branch `feat/desktop-app`. GitHub Actions builds the installer, installs it on a
 | Installing | 6–9 s |
 | First start, later starts | 7.3 s, 0.8–1.4 s |
 | Opening a closed window | 0.4–0.7 s |
-| Memory with an open, idle window | 193 MB (page 103, yt-dlp 56, server 25, window 8) |
-| Memory just after closing the window | 186 MB. The page is freed after 15 minutes and yt-dlp after 5; that state was not measured |
+| Memory with an open, idle window | 197 MB (page 106, yt-dlp 56, server 25, window 8) |
+| Memory just after closing the window | 190 MB. The page is freed after 15 minutes and yt-dlp after 5; that state was not measured |
 | Processor when idle | under 1% of one core |
 | From **Restart and update** to the new window | 7–12 s |
 
@@ -273,5 +276,6 @@ Branch `feat/desktop-app`. GitHub Actions builds the installer, installs it on a
 3. A real iPhone and a real Android phone: installing, saving a file, sharing a link to Pullio.
 4. Fast conversions on NVIDIA and AMD graphics chips.
 5. The Windows app on a real Windows 10 PC.
-6. For a public release of the Windows app: a publisher certificate for the installer, and the first GitHub release.
+6. A publisher certificate for the Windows installer.
+7. Installing an update from a real GitHub release in the installed app.
 
