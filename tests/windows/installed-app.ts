@@ -9,12 +9,14 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { chromium } from '@playwright/test';
-import { check, closeWindow, copy, data, disconnect, evaluate, exe, failures, files, finish, folder, folderSize, install, installerOf, launch, megabytes, offerPage, offerState, openTab, page, picture, powershell, program, quit, registry, results, running, same, sleep, tree, until, version, windowState } from './app';
+import { check, closeWindow, copy, data, disconnect, evaluate, exe, failures, files, finish, folder, folderSize, install, installerOf, launch, megabytes, offerPage, offerState, openTab, page, picture, powershell, program, quit, registry, results, running, same, showWindow, sleep, tree, until, version, windowState } from './app';
 
 const SONG = 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3';
 const SECOND_SONG = 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-2.mp3';
 /** Only offered. Nothing is asked from these sites. */
 const VIDEO = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'; const NEWER = 'https://vimeo.com/76979871';
+/** The folder that one check chooses. Later files go there. */
+const chosen = path.join(results, 'Chosen ទឹក');
 /** As when a link is clicked in a browser. */
 const openLink = (link: string) => execFileSync('cmd.exe', ['/c', 'start', '', link], { timeout: 20_000 });
 
@@ -84,7 +86,7 @@ await check('Starting with Windows can be turned on and off', async () => {
 });
 
 await check('The folder dialog changes the folder', async () => {
-  const win = await page(); await openTab(win, 'Settings'); const chosen = path.join(results, 'Chosen ទឹក'); fs.mkdirSync(chosen, { recursive: true });
+  const win = await page(); await openTab(win, 'Settings'); fs.mkdirSync(chosen, { recursive: true });
   const card = win.getByRole('region', { name: 'Windows app' }); await card.getByRole('button', { name: 'Change folder' }).click(); await sleep(3000); picture('dialog');
   // SendKeys cannot type Khmer, so the path is pasted.
   powershell(`Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.Clipboard]::SetText('${chosen}'); [Windows.Forms.SendKeys]::SendWait('^v')`); await sleep(1000); picture('dialog-path');
@@ -105,7 +107,7 @@ await check('A pullio:// link opens in the running window, which only looks it u
 await check('Smart copy offers a copied link next to the clock, and leaves everything else alone', async () => {
   let win = await page(); await openTab(win, 'Settings'); same(await win.getByLabel('Smart copy').isChecked(), false, 'Smart copy at first');
   closeWindow(); copy(VIDEO); await sleep(2000); same(offerState(), 'none', 'the small window while Smart copy is off');
-  launch(); await until('the window', () => windowState() === 'visible'); win = await page(); const box = win.getByLabel('Smart copy'); await box.check(); await until('the setting', () => box.isEnabled());
+  await showWindow(); win = await page(); const box = win.getByLabel('Smart copy'); await box.check(); await until('the setting', () => box.isEnabled());
   copy(VIDEO); await sleep(2000); same(offerState(), 'none', 'the small window for a link copied in Pullio itself');
   closeWindow(); for (const [text, isPrivate] of [['correct horse battery staple', false], ['https://www.youtube.com/@channel', false], [VIDEO, true]] as const) { copy(text, isPrivate); await sleep(1500); same(offerState(), 'none', `the small window for ${isPrivate ? 'a private copy' : text}`); }
 
@@ -114,6 +116,8 @@ await check('Smart copy offers a copied link next to the clock, and leaves every
   if (state.includes('in front')) throw new Error('the small window took the keyboard');
   await (await offerPage('YouTube video')).screenshot({ path: path.join(results, 'offer-page.png') });
   copy(NEWER); await offerPage('Vimeo video'); await disconnect(); await until('the end of the small window', () => offerState() === 'none', 30_000);
+  // Copying in other programs must keep working while Pullio watches.
+  copy('nothing to download here', false, 15); same(offerState(), 'none', 'the small window after other copies');
   same(windowState(), 'hidden', 'the window'); return `after ${seconds} s, ${right} and ${bottom} pixels from the corner`;
 });
 
@@ -135,15 +139,15 @@ await check('The browser button offers the open page in Edge and Chrome', async 
 });
 
 await check('A download from the small window goes on when that closes at once', async () => {
-  const before = files().length; openLink(`pullio://offer?url=${encodeURIComponent(SECOND_SONG)}`); const offer = await offerPage('Page on soundhelix.com');
-  same(files().length, before, 'files before a click');
+  const before = files(chosen).length; openLink(`pullio://offer?url=${encodeURIComponent(SECOND_SONG)}`); const offer = await offerPage('Page on soundhelix.com');
+  same(files(chosen).length, before, 'files before a click');
   await offer.getByRole('button', { name: 'Audio' }).click(); await offer.keyboard.press('Escape').catch(() => {}); await until('the closed small window', () => offerState() === 'none');
-  await until('the file', () => files().length === before + 1, 90_000); launch(); await until('the window', () => windowState() === 'visible');
-  const win = await page(); await openTab(win, 'Transfers'); await win.getByText('SoundHelix-Song-2').first().waitFor({ timeout: 10_000 }); return files().find((name) => name.includes('Song-2'));
+  await until('the file', () => files(chosen).length === before + 1, 90_000); await showWindow();
+  const win = await page(); await openTab(win, 'Transfers'); await win.getByText('SoundHelix-Song-2').first().waitFor({ timeout: 10_000 }); return files(chosen).find((name) => name.includes('Song-2'));
 });
 
 await check('Closing the window keeps Pullio and its page, and opening is instant', async () => {
-  await (await page()).evaluate(() => { (window as any).stayed = true; }); const core = tree().find((row) => row.Name === 'pullio-core.exe')!.ProcessId;
+  await showWindow(); await (await page()).evaluate(() => { (window as any).stayed = true; }); const core = tree().find((row) => row.Name === 'pullio-core.exe')!.ProcessId;
   closeWindow(); await until('the hidden window', () => windowState() === 'hidden'); await sleep(1500); picture('closed');
   same(tree().find((row) => row.Name === 'pullio-core.exe')?.ProcessId, core, 'the server');
   const start = Date.now(); launch(); await until('the window again', () => windowState() === 'visible'); const seconds = ((Date.now() - start) / 1000).toFixed(1);
@@ -152,7 +156,7 @@ await check('Closing the window keeps Pullio and its page, and opening is instan
 
 await check('Uses little when idle', async () => {
   const measure = async () => { await sleep(4000); const first = tree(); await sleep(20_000); const last = tree(); const cpu = last.reduce((sum, row) => sum + row.Cpu, 0) - first.reduce((sum, row) => sum + row.Cpu, 0); return { memory: megabytes(last), cpu: cpu / 20_000 * 100, parts: last }; };
-  const win = await page(); await openTab(win, 'Downloader'); await disconnect(); const open = await measure();
+  await showWindow(); const win = await page(); await openTab(win, 'Downloader'); await disconnect(); const open = await measure();
   closeWindow(); const closed = await measure(); same(windowState(), 'hidden', 'the window'); launch(); await sleep(1000);
   const part = (name: string) => megabytes(open.parts.filter((row) => row.Name.toLowerCase() === name));
   const note = `window open: ${open.memory} MB (window ${part('pullio.exe')}, server ${part('pullio-core.exe')}, yt-dlp ${part('yt-dlp.exe')}, page ${part('msedgewebview2.exe')}), ${open.cpu.toFixed(2)}% of one processor core; closed: ${closed.memory} MB, ${closed.cpu.toFixed(2)}%`;
@@ -174,10 +178,12 @@ await check('The browser button starts Pullio, which then shows only the small w
   await quit(); const start = Date.now(); openLink(`pullio://offer?url=${encodeURIComponent(SONG)}`); const offer = await offerPage('Page on soundhelix.com', 45_000); const seconds = ((Date.now() - start) / 1000).toFixed(1);
   same(windowState(), 'none', 'the window'); await offer.getByRole('button', { name: 'Open in Pullio' }).click();
   const win = await page(); const field = win.getByRole('textbox', { name: 'Video, audio or playlist link' }); await until('the link', async () => await field.inputValue() === SONG); same(offerState(), 'none', 'the small window');
-  await openTab(win, 'Settings'); same(await win.getByLabel('Smart copy').isChecked(), true, 'Smart copy after a restart'); return `${seconds} s`;
+  await openTab(win, 'Settings'); await until('Smart copy after a restart', () => win.getByLabel('Smart copy').isChecked(), 5000); return `${seconds} s`;
 });
 
 await check('The steps for the browser button open in the browser', async () => {
+  // On a new computer, Edge first asks about colors and an account, in front of every page.
+  execFileSync('reg.exe', ['add', 'HKLM\\Software\\Policies\\Microsoft\\Edge', '/v', 'HideFirstRunExperience', '/t', 'REG_DWORD', '/d', '1', '/f'], { stdio: 'ignore' });
   const win = await page(); await openTab(win, 'Settings'); await win.getByRole('button', { name: 'Set it up' }).click(); const shown = `Get-Process | Where-Object { $_.MainWindowTitle -like '*Pullio button*' }`;
   const name = await until('the page in a browser', () => powershell(`(${shown}).Name`), 45_000); picture('bookmark'); powershell(`${shown} | ForEach-Object { $_.CloseMainWindow() }`); return name;
 });

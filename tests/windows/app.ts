@@ -25,9 +25,12 @@ export async function until<T>(what: string, check: () => T | Promise<T>, timeou
   throw new Error(`${what} did not happen within ${timeoutMs / 1000} s${last ? ` (${last})` : ''}`);
 }
 export const same = (actual: unknown, expected: unknown, what: string) => { if (actual !== expected) throw new Error(`${what}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`); };
-export const powershell = (script: string) => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(`$ProgressPreference='SilentlyContinue'; ${script}`, 'utf16le').toString('base64')], { encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+export const powershell = (script: string) => {
+  try { return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-OutputFormat', 'Text', '-EncodedCommand', Buffer.from(`$ProgressPreference='SilentlyContinue'; ${script}`, 'utf16le').toString('base64')], { encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'] }).trim(); }
+  catch (error: any) { throw new Error(`PowerShell: ${String(error.stderr || error.code || 'failed').trim().slice(0, 300)} (${script.slice(-160)})`); }
+};
 export const registry = (key: string, name = '') => { try { return execFileSync('reg.exe', ['query', key, ...(name ? ['/v', name] : ['/ve'])], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return ''; } };
-export const files = () => fs.existsSync(folder) ? fs.readdirSync(folder) : [];
+export const files = (place = folder) => fs.existsSync(place) ? fs.readdirSync(place) : [];
 
 interface Row { ProcessId: number; ParentProcessId: number; Name: string; Cpu: number; Memory: number }
 /** Pullio and everything it started, with processor time in ms and private memory in bytes. */
@@ -77,8 +80,10 @@ const FIND_WINDOW = `Add-Type -TypeDefinition 'using System; using System.Text; 
 export const windowState = () => powershell(`${FIND_WINDOW}[PullioWindow]::Find((Get-Process Pullio).Id, $false)`) as 'visible' | 'hidden' | 'none';
 /** The small window: its distance from the right and the bottom of the screen, and whether it took the keyboard ("in front"). */
 export const offerState = () => powershell(`${FIND_WINDOW}Add-Type -AssemblyName System.Windows.Forms; $a=[Windows.Forms.Screen]::PrimaryScreen.WorkingArea; [PullioWindow]::Offer((Get-Process Pullio).Id, $a.Right, $a.Bottom)`);
-/** Copies text like another program, or like a password manager. */
-export const copy = (text: string, isPrivate = false) => powershell(`Add-Type -AssemblyName System.Windows.Forms; $d=New-Object Windows.Forms.DataObject; $d.SetText('${text}'); ${isPrivate ? "$d.SetData('ExcludeClipboardContentFromMonitorProcessing', (New-Object IO.MemoryStream(,[byte[]](1,0,0,0)))); " : ''}[Windows.Forms.Clipboard]::SetDataObject($d, $true)`);
+/** Copies text like another program, or like a password manager. With `times`, again and again: this fails when Pullio gets in the way. */
+export const copy = (text: string, isPrivate = false, times = 1) => powershell(`$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Windows.Forms; foreach ($i in 1..${times}) { $d=New-Object Windows.Forms.DataObject; $d.SetText('${text}'); ${isPrivate ? "$d.SetData('ExcludeClipboardContentFromMonitorProcessing', (New-Object IO.MemoryStream(,[byte[]](1,0,0,0)))); " : ''}[Windows.Forms.Clipboard]::SetDataObject($d, $true); if ($i -lt ${times}) { Start-Sleep -Milliseconds 400 } }`);
+/** Opens the window, or leaves it open. */
+export const showWindow = async () => { launch(); await until('the window', () => windowState() === 'visible'); };
 /** Like a click on the X. */
 export const closeWindow = () => same(powershell(`${FIND_WINDOW}[PullioWindow]::Find((Get-Process Pullio).Id, $true)`), 'visible', 'the window to close');
 
