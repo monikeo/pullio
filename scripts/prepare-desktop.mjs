@@ -60,10 +60,13 @@ for (const item of metadata.packages) if (item.source) addLicenses(`${item.name}
 addLicenses(`Node.js ${versions.node}`, path.dirname(process.execPath), 'MIT, see https://github.com/nodejs/node/blob/main/LICENSE');
 
 const gpl = fs.readFileSync(`${ffmpeg}.LICENSE`, 'utf8').trim();
+const ffmpegSource = /^Source Code: (https:\S+)/m.exec(fs.readFileSync(`${ffmpeg}.README`, 'utf8'))?.[1];
+if (!ffmpegSource) throw new Error('The note next to ffmpeg.exe does not say where its source code is.');
+fs.copyFileSync(path.join(root, 'LICENSE'), path.join(out, 'LICENSE.txt'));
 const line = '='.repeat(80);
 fs.writeFileSync(path.join(out, 'THIRD-PARTY-NOTICES.txt'), [
-  `Pullio ${version} contains the following software.`,
-  `${line}\nFFmpeg (bin/ffmpeg.exe)\n${versions.ffmpeg}\n\nThis build is licensed under the GNU General Public License, version 3, printed below.\nIt is a separate program that Pullio starts. Its source: https://ffmpeg.org and https://github.com/eugeneware/ffmpeg-static/releases`,
+  `Pullio ${version} is licensed under the MIT License (LICENSE.txt). It contains the following software.`,
+  `${line}\nFFmpeg (bin/ffmpeg.exe)\n${versions.ffmpeg}\n\nThis build is licensed under the GNU General Public License, version 3, printed below.\nIt is a separate program that Pullio starts. Its source code: ${ffmpegSource}\nThe build and its libraries: https://www.gyan.dev/ffmpeg/builds and https://github.com/eugeneware/ffmpeg-static/releases`,
   `${line}\nyt-dlp ${versions.ytDlp} (bin/yt-dlp.exe)\n\nyt-dlp is in the public domain (Unlicense). Its Windows program also contains parts under other licenses,\nincluding the GNU General Public License, version 3 or later, printed below. It is a separate program that Pullio starts.\nSource and the full list: https://github.com/yt-dlp/yt-dlp (THIRD_PARTY_LICENSES.txt)`,
   `${line}\nGNU General Public License, version 3\n\n${gpl}`,
   ...[...texts.values()].map(({ names, text }) => `${line}\n${[...names].join('\n')}\n\n${text}`),
