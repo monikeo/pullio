@@ -2,12 +2,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { ChildProcess } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
+import { promisify } from 'node:util';
 import { DownloadRecord, DownloadStage, decodeDownloadProgress, metadataEmbedArgs, postprocessStage } from './downloads';
 import { StallWatchdog } from './downloadJournal.server';
 import { spawnTool } from './processes.server';
 
 // Missing yt-dlp fields otherwise render as bare NA, which is not valid JSON.
 const PROGRESS_TEMPLATE = 'download:__PULLIO_PROGRESS__{"downloaded":%(progress.downloaded_bytes|null)j,"total":%(progress.total_bytes|null)j,"estimate":%(progress.total_bytes_estimate|null)j,"speed":%(progress.speed|null)j,"eta":%(progress.eta|null)j,"status":%(progress.status|null)j,"video":%(info.vcodec|null)j,"audio":%(info.acodec|null)j}';
+// Like fs.realpathSync in the rest of the server. On Windows, fs.promises.realpath also rewrites short
+// names (RUNNER~1), capital letters and mapped drives, and the same file would get two different paths.
+const realpath = promisify(fs.realpath);
 const MEDIA_EXTENSIONS = new Set(['.mp4', '.webm', '.mkv', '.mov', '.avi', '.flv', '.wmv', '.m4v', '.ts', '.gif', '.m4a', '.mp3', '.ogg', '.opus', '.flac', '.aac', '.wav']);
 
 /** The engine's own output, plus a reason when it was stopped (for example, no memory left) before it could give one. */
@@ -143,7 +147,7 @@ export async function runDownloadWorker(job: DownloadRecord, options: {
     if (code !== 0 || stallError) throw new Error(stallError || describeEngineFailure(stderr));
     const candidate = options.demo ? demoFile : reportedFile;
     if (typeof candidate !== 'string' || !candidate) throw new Error('The download finished but its output file is unavailable.');
-    const [resolved, directory] = await Promise.all([fs.promises.realpath(candidate), fs.promises.realpath(options.directory)]);
+    const [resolved, directory] = await Promise.all([realpath(candidate), realpath(options.directory)]);
     const { size } = await fs.promises.stat(resolved);
     if (!resolved.startsWith(`${directory}${path.sep}`) || !path.basename(resolved).startsWith(`${job.jobId}.`) || !MEDIA_EXTENSIONS.has(path.extname(resolved).toLowerCase()) || !size) throw new Error('The download returned an invalid output file.');
     if (!options.current()) return;

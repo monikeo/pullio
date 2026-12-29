@@ -648,18 +648,18 @@ function serveMockSingleVideo(res: any, provider: string, url: string) {
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || (process.env.K_SERVICE ? "0.0.0.0" : "127.0.0.1");
 const STORAGE_ROOT = path.resolve(process.env.PULLIO_STORAGE_DIR || process.cwd());
-const DOWNLOADS_DIR = path.join(STORAGE_ROOT, "downloads");
-const UPLOADS_DIR = path.join(STORAGE_ROOT, "uploads");
-const CONVERTED_DIR = path.join(STORAGE_ROOT, "converted");
+// Paths of stored files are compared as text, so a linked folder is resolved once, here.
+function storageFolder(name: string): string {
+  const folder = path.join(STORAGE_ROOT, name);
+  fs.mkdirSync(folder, { recursive: true });
+  return fs.realpathSync(folder);
+}
+const DOWNLOADS_DIR = storageFolder("downloads");
+const UPLOADS_DIR = storageFolder("uploads");
+const CONVERTED_DIR = storageFolder("converted");
 
 const cookieLeases = new CookieLeases(COOKIES_FILE, path.join(STORAGE_ROOT, 'pullio-data'));
 
-// Ensure directories exist
-[DOWNLOADS_DIR, UPLOADS_DIR, CONVERTED_DIR].forEach((dir) => {
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-});
 
 // Allowed media extensions whitelist and dangerous extension blacklist
 const ALLOWED_UPLOAD_EXTS = new Set([
