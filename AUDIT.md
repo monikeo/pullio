@@ -124,7 +124,9 @@ One or two short public links each, analyze + video + audio, without cookies. Re
 | Fields and the on-screen keyboard | FIXED | A focused field could end up behind the tab bar |
 | Real iPhone, real Android phone | NOT TESTED | No devices here |
 | Windows 11 server | PASS | Everything above |
-| Linux and macOS server | NOT TESTED | Reviewed only: import names, native packages, process groups, engine files. Docker Desktop does not start on this PC. The README asked for systems whose Python is too old for yt-dlp; corrected, but the Docker recipe has not been run |
+| Linux server | PASS | GitHub Actions on Ubuntu with Python 3.11: lint, build, unit tests, and the browser tests in Chromium and Firefox. Downloads from real sites were not run there |
+| macOS server | NOT TESTED yet | The same checks are set up for macOS. When this was written, they were still waiting for a machine at GitHub; the pull request shows the result |
+| Docker recipe in the README | NOT TESTED | Docker Desktop does not start on this PC. The old recipe used a system whose Python is too old for yt-dlp; corrected, but not run |
 
 ### Layout and accessibility
 
@@ -201,11 +203,11 @@ Regression tests are in `tests/server-regressions.test.ts`, `tests/server-harden
 | Missing limits on analyze, batch, thumbnail | Confirmed, fixed |
 | Service worker version by hand | Confirmed, fixed |
 | `npm run clean` on Windows | Confirmed, fixed |
-| No browser tests | Added |
+| No browser tests | Added. They run for every pull request on Windows, Linux, and macOS |
 
 ## 5. Still open
 
 1. Douyin, XiaoHongShu, Vimeo, and Reddit with real cookies.
-2. The server on Linux and macOS, and the Docker recipe in the README.
+2. The Docker recipe in the README, and downloads from real sites on Linux and macOS.
 3. A real iPhone and a real Android phone: installing, saving a file, sharing a link to Pullio.
 

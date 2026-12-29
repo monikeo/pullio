@@ -141,6 +141,8 @@ npm run build
 npm run test:e2e
 ```
 
+Every pull request runs all of this on Windows, Linux, and macOS through GitHub Actions (`.github/workflows/checks.yml`): lint, the build, the unit tests, and the browser tests in Chromium, Firefox, WebKit, and an iPhone profile. When a browser test fails, its recording can be downloaded from the run's page.
+
 ---
 
 ## Architecture & Workflow
@@ -501,6 +503,9 @@ YouTube serves high-resolution streams as separate video-only tracks (VP9/AV1) a
 
 #### 4. File uploads in Converter are rejected
 Only valid media files (audio: `.mp3`, `.wav`, `.flac`, `.aac`, `.m4a`, `.ogg`, `.opus`; video: `.mp4`, `.mkv`, `.webm`, `.mov`, `.avi`, `.flv`, `.wmv`) are permitted. Executables, scripts, HTML files, and double-extension attempts (e.g. `file.php.mp4`) are strictly blocked by the security filter.
+
+#### 5. `npm install` fails with "rate limit exceeded"
+The `youtube-dl-exec` package looks up yt-dlp through GitHub's API, which allows 60 anonymous lookups an hour per network address. Wait an hour and install again. To install right away, set `YOUTUBE_DL_SKIP_DOWNLOAD=1` for `npm install`, then save `yt-dlp` (`yt-dlp.exe` on Windows) from the [yt-dlp release page](https://github.com/yt-dlp/yt-dlp/releases/latest) in `node_modules/youtube-dl-exec/bin/`. On Linux and macOS, also run `chmod +x` on the file.
 
 ---
 
