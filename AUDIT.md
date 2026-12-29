@@ -277,7 +277,7 @@ Checked in the installed app on the same kind of machine, in run 52572089390. Al
 | :--- | :--- |
 | Smart copy is off at first. Then a copied video link is offered next to the clock, without taking the keyboard | PASS |
 | Other text, links copied in Pullio itself, and copies marked as private are left alone | PASS |
-| Copying in other programs while Smart copy is on | FIXED: Pullio read too early, and 4 of 12 copies failed. It now waits a quarter second: 0 of 12 failed on Windows 11, and 0 of 15 in the installed app |
+| Copying in other programs while Smart copy is on | FIXED: Pullio read too early, and a copy in the installed-app test failed. It now waits a quarter second, and 15 of 15 copies worked there. A stand-in with the same reading steps on Windows 11: 4 of 12 failed before, 0 of 12 after |
 | The browser button is off until it is set up; its steps open in the browser | PASS |
 | The button's code in real Edge and Chrome 159, on a stand-in page at a YouTube address with strict script rules | PASS |
 | The button starts Pullio, which then shows only the small window | PASS |
