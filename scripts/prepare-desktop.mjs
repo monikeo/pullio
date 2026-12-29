@@ -63,6 +63,8 @@ const gpl = fs.readFileSync(`${ffmpeg}.LICENSE`, 'utf8').trim();
 const ffmpegSource = /^Source Code: (https:\S+)/m.exec(fs.readFileSync(`${ffmpeg}.README`, 'utf8'))?.[1];
 if (!ffmpegSource) throw new Error('The note next to ffmpeg.exe does not say where its source code is.');
 fs.copyFileSync(path.join(root, 'LICENSE'), path.join(out, 'LICENSE.txt'));
+// Opened in the person's own browser, from where the button goes to the bookmarks bar.
+fs.copyFileSync(path.join(root, 'src-tauri', 'bookmark.html'), path.join(out, 'bookmark.html'));
 const line = '='.repeat(80);
 fs.writeFileSync(path.join(out, 'THIRD-PARTY-NOTICES.txt'), [
   `Pullio ${version} is licensed under the MIT License (LICENSE.txt). It contains the following software.`,

@@ -402,6 +402,8 @@ function forgetAnalyses() { analysisPool.clear(); playlistPool.clear(); return s
 /** Aborts when the client goes away before its answer is ready. */
 function clientSignal(res: express.Response): AbortSignal {
   const controller = new AbortController();
+  // It can be gone already, because the link was checked first.
+  if (res.destroyed) controller.abort();
   res.once('close', () => { if (!res.writableEnded) controller.abort(); });
   return controller.signal;
 }
@@ -1850,7 +1852,8 @@ async function startServer() {
 
       if (!isMock) {
         try {
-          const info = await analyzeMedia(url, clientSignal(res));
+          // The desktop app's small window can close at once. Its download goes on.
+          const info = await analyzeMedia(url, req.body.background === true ? undefined : clientSignal(res));
           if (provider === "generic") provider = providerFromExtractor(info.extractor);
           title = info.title || "Direct Media Download";
           duration = info.duration;
@@ -1912,6 +1915,7 @@ async function startServer() {
       if (jobQueue.size >= 500) return res.status(429).json({ error: 'The queue is full. Clear finished downloads before adding more.' });
       jobQueue.set(jobId, newJob);
       enqueueDownloadJob(jobId);
+      if (req.body.background === true) desktop?.transfersChanged();
       persistDownloadQueue(true); await downloadJournal.flush();
 
       return res.json({
@@ -1929,7 +1933,9 @@ async function startServer() {
     } catch (err: any) {
       const status = err?.status === 400 || err?.status === 429 ? err.status : 500;
       if (status === 500) log.error("DIRECT_QUEUE", "Direct queue error", err);
-      res.status(status).json({ error: publicErrorMessage(err, "The download could not be queued. Retry in a moment.") });
+      const message = publicErrorMessage(err, "The download could not be queued. Retry in a moment.");
+      if (!res.destroyed) res.status(status).json({ error: message });
+      else if (req.body.background === true) desktop?.notify('Download not started', message);
     }
   });
 
@@ -2775,6 +2781,8 @@ function failJob(jobId: string, reason: string) {
   job.error = reason;
   activeChildProcesses.delete(jobId);
   broadcastJobUpdate(jobId, true);
+  // The page announces this itself. Without a window, someone else has to.
+  if (!openPages() && desktop?.wantsNotices()) desktop.notify('Download failed', `${job.title || 'A transfer'}: ${reason}`);
   log.warn("QUEUE", `Job ${jobId} failed: ${reason}`);
 }
 

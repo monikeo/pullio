@@ -3,7 +3,7 @@ import { watchLocalState } from './localState';
 import type { UpdateStatus } from './updater.server';
 
 export type { UpdateStatus };
-export interface DesktopSettings { version: string; folder: string; keepRunning: boolean; autostart: boolean; autoUpdate: boolean; update: UpdateStatus }
+export interface DesktopSettings { version: string; folder: string; keepRunning: boolean; autostart: boolean; autoUpdate: boolean; smartCopy: boolean; browserButton: boolean; update: UpdateStatus }
 
 /** Set by the server when this page runs in the desktop app's window. Null in a browser. */
 export const desktop: { version: string } | null = typeof window === 'undefined' ? null : (window as { __PULLIO_DESKTOP__?: { version: string } }).__PULLIO_DESKTOP__ ?? null;

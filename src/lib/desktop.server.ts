@@ -5,7 +5,10 @@ import path from 'node:path';
 import readline from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import { mediaPageIn, sentPage, type MediaPage } from './mediaPage';
+import { OFFER_PAGE, OFFER_SCRIPT, OFFER_STYLE } from './offerPage.server';
 import { writeInOneStep } from './savedFiles.server';
+import { sanitizeUserPreferences } from './security';
 import { Updater, updateSource } from './updater.server';
 
 /** What the desktop app hands to the server it starts. */
@@ -18,8 +21,10 @@ export interface DesktopStart {
   downloads: string;
 }
 
-interface DesktopSettings { folder: string; keepRunning: boolean; trayNoticeShown: boolean; autoUpdate: boolean }
+interface DesktopSettings { folder: string; keepRunning: boolean; trayNoticeShown: boolean; autoUpdate: boolean; smartCopy: boolean; browserButton: boolean }
 type Reply = { value?: unknown; error?: string };
+/** What the small window next to the clock shows. */
+interface Offer extends MediaPage { id: string; note?: string; at: number }
 
 const SESSION_COOKIE = 'pullio_window';
 const STATE_KEY = /^(?:pullio|mediagrabber)[\w.-]{0,60}$/;
@@ -61,6 +66,7 @@ export class DesktopConnection {
   private writing: Promise<void> = Promise.resolve();
   private lastActivity = '';
   private running = 0;
+  private offer: Offer | null = null;
   private quietTimer?: ReturnType<typeof setTimeout>;
   private readonly updates = updateSource();
   readonly updater: Updater;
@@ -71,6 +77,9 @@ export class DesktopConnection {
     this.settings = {
       folder: typeof saved.folder === 'string' && path.isAbsolute(saved.folder) ? saved.folder : path.join(start.downloads, 'Pullio'),
       keepRunning: saved.keepRunning !== false, trayNoticeShown: saved.trayNoticeShown === true, autoUpdate: saved.autoUpdate !== false,
+      // Reading copied text needs a clear yes.
+      smartCopy: saved.smartCopy === true,
+      browserButton: saved.browserButton === true,
     };
     this.updater = new Updater({ ...this.updates, version: options.version, directory: path.join(directory, 'updates'), onReady: (version) => void this.offerUpdate(version) });
     this.state = this.cleanState(this.readJson(this.stateFile)) || {};
@@ -142,15 +151,43 @@ export class DesktopConnection {
     if (message?.type === 'reply') this.waiting.get(message.id)?.({ value: message.value, error: typeof message.error === 'string' ? message.error : undefined });
     else if (message?.type === 'stop') void this.quit(message.update === true);
     else if (message?.type === 'tray-notice-shown') this.update({ trayNoticeShown: true });
+    else if (message?.type === 'copied' && this.settings.smartCopy) this.makeOffer(mediaPageIn(message.text));
+    // Any website can try to send a link. The person decides whether Pullio listens.
+    else if (message?.type === 'offer' && !this.settings.browserButton) this.notify('The browser button is off', 'To use it, turn it on in Pullio: Settings, Windows app.');
+    else if (message?.type === 'offer') this.makeOffer(sentPage(message.link) || { url: '', label: 'No video on this page', choices: [], note: 'Open the page of one video first, then press the button again.' });
   }
 
-  private shellSettings() { return { folder: this.settings.folder, keepRunning: this.settings.keepRunning, trayNotice: !this.settings.trayNoticeShown }; }
+  private shellSettings() { return { folder: this.settings.folder, keepRunning: this.settings.keepRunning, trayNotice: !this.settings.trayNoticeShown, smartCopy: this.settings.smartCopy }; }
 
   private update(changes: Partial<DesktopSettings>) {
     Object.assign(this.settings, changes);
     this.send({ type: 'settings', ...this.shellSettings() });
     return this.write(this.settingsFile, JSON.stringify(this.settings));
   }
+
+  // ── Offers ───────────────────────────────────────────────────────────────
+
+  /** Shows a link in the small window. Nothing is looked up or downloaded before a click there. */
+  private makeOffer(page: MediaPage & { note?: string } | null) {
+    // Some programs write the same text to the clipboard more than once.
+    if (!page || this.offer?.url === page.url && Date.now() - this.offer.at < 2000) return;
+    this.offer = { ...page, id: crypto.randomUUID(), at: Date.now() };
+    this.send({ type: 'offer', id: this.offer.id });
+    // An update must not close the window under someone's hand.
+    this.updateWhenQuiet();
+  }
+
+  /** The request that downloads a link the way the person has set up Pullio. */
+  private downloadOf(url: string, type: 'video' | 'audio') {
+    let saved: unknown = null;
+    try { saved = JSON.parse(this.state.mediagrabber_prefs || 'null'); } catch { /* The defaults are fine. */ }
+    const { defaultFormat, filenameTemplate, embedMetadata, maxConcurrentDownloads } = sanitizeUserPreferences(saved);
+    const quality = defaultFormat.startsWith('audio-') === (type === 'audio') ? defaultFormat : type === 'audio' ? 'audio-320' : 'best';
+    return { url, type, quality, filenameQuality: quality, filenameTemplate, embedMetadata, maxConcurrentDownloads, background: true };
+  }
+
+  /** The small window added a download. The page finds it when it asks again. */
+  transfersChanged() { this.send({ type: 'transfers' }); }
 
   // ── The window's session ─────────────────────────────────────────────────
 
@@ -169,7 +206,7 @@ export class DesktopConnection {
       // The port changes at every start, and cookies ignore ports, so an older value is simply replaced.
       res.cookie(SESSION_COOKIE, this.session, { httpOnly: true, sameSite: 'lax', path: '/' });
       const link = typeof req.query.url === 'string' ? req.query.url : '';
-      res.redirect(303, link ? `/?url=${encodeURIComponent(link)}` : '/');
+      res.redirect(303, req.query.offer ? '/desktop/offer' : link ? `/?url=${encodeURIComponent(link)}` : '/');
     });
     router.use((req: Request, res: Response, next: NextFunction) => {
       if (this.isWindow(req)) return next();
@@ -189,6 +226,9 @@ export class DesktopConnection {
         res.type('html').send(html.replace('</head>', '  <script src="/desktop/state.js"></script>\n  </head>'));
       } catch (error) { next(error); }
     });
+    for (const [address, type, content] of [['', 'html', OFFER_PAGE], ['.css', 'css', OFFER_STYLE], ['.js', 'application/javascript', OFFER_SCRIPT]]) {
+      router.get(`/desktop/offer${address}`, (_req, res) => { res.setHeader('Cache-Control', 'no-store'); res.type(type).send(content); });
+    }
     router.get('/desktop/state.js', (_req, res) => {
       res.setHeader('Cache-Control', 'no-store');
       // The page's own storage starts empty, because the address has a new port each time. A reload keeps what it has.
@@ -217,7 +257,7 @@ export class DesktopConnection {
     router.get('/', async (_req, res) => {
       const autostart = await this.ask({ type: 'autostart' }, 5000);
       res.setHeader('Cache-Control', 'no-store');
-      res.json({ version: this.options.version, folder: this.settings.folder, keepRunning: this.settings.keepRunning, autoUpdate: this.settings.autoUpdate, autostart: autostart.value === true, update: this.updater.status() });
+      res.json({ version: this.options.version, folder: this.settings.folder, keepRunning: this.settings.keepRunning, autoUpdate: this.settings.autoUpdate, smartCopy: this.settings.smartCopy, browserButton: this.settings.browserButton, autostart: autostart.value === true, update: this.updater.status() });
     });
 
     router.get('/update', (_req, res) => { res.setHeader('Cache-Control', 'no-store'); res.json(this.updater.status()); });
@@ -232,9 +272,11 @@ export class DesktopConnection {
     router.use(express.json({ limit: '16kb' }));
 
     router.post('/settings', async (req, res) => {
-      const { keepRunning, autostart, autoUpdate } = req.body || {};
-      if (![keepRunning, autostart, autoUpdate].every((value) => value === undefined || typeof value === 'boolean')) return failure(res, 'Choose on or off.', 400);
+      const { keepRunning, autostart, autoUpdate, smartCopy, browserButton } = req.body || {};
+      if (![keepRunning, autostart, autoUpdate, smartCopy, browserButton].every((value) => value === undefined || typeof value === 'boolean')) return failure(res, 'Choose on or off.', 400);
       if (keepRunning !== undefined) await this.update({ keepRunning });
+      if (smartCopy !== undefined) await this.update({ smartCopy });
+      if (browserButton !== undefined) await this.update({ browserButton });
       if (autoUpdate !== undefined) {
         await this.update({ autoUpdate });
         const { phase, next } = this.updater.status();
@@ -247,8 +289,29 @@ export class DesktopConnection {
         current = await this.ask({ type: 'autostart', enabled: autostart }, 10_000);
         if (current.error || current.value !== autostart) return failure(res, 'Windows did not change this setting. Check Settings > Apps > Startup in Windows.', 502);
       }
-      res.json({ keepRunning: this.settings.keepRunning, autoUpdate: this.settings.autoUpdate, ...(autostart === undefined ? {} : { autostart }) });
+      res.json({ keepRunning: this.settings.keepRunning, autoUpdate: this.settings.autoUpdate, smartCopy: this.settings.smartCopy, browserButton: this.settings.browserButton, ...(autostart === undefined ? {} : { autostart }) });
     });
+
+    router.get('/offer', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
+      if (!this.offer) return failure(res, 'There is nothing to download.', 404);
+      const { id, url, label, note, choices } = this.offer;
+      res.json({ id, url, label, note, downloads: Object.fromEntries(choices.map((type) => [type, this.downloadOf(url, type)])) });
+    });
+
+    router.post('/offer', (req, res) => {
+      const { id, action } = req.body || {};
+      if (action !== 'close' && action !== 'open') return failure(res, 'Choose what to do.', 400);
+      // A newer link may already be in the window. Then the older one has nothing to say.
+      if (id === (this.offer?.id ?? '')) {
+        if (action === 'open' && this.offer) this.send({ type: 'open', link: this.offer.url });
+        this.offer = null; this.send({ type: 'offer-close' });
+      }
+      res.status(204).end();
+    });
+
+    // Someone who sets the button up wants to use it.
+    router.post('/bookmark', async (_req, res) => { await this.update({ browserButton: true }); this.send({ type: 'open-bookmark' }); res.status(204).end(); });
 
     router.post('/update/check', (_req, res) => { void this.updater.check(); res.status(202).json(this.updater.status()); });
 

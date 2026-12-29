@@ -55,6 +55,12 @@ export class FakeShell {
 
   request(address: string, init: RequestInit = {}) { return fetch(this.url + address, { ...init, headers: { Cookie: this.cookie, ...init.headers } }); }
 
+  /**
+   * Both sides have handled everything sent before. Answers to requests and messages take different ways,
+   * so either can be first. The settings ask the app about starting with Windows, which goes through the pipe and back.
+   */
+  async settled() { for (let round = 0; round < 2; round++) await (await this.request('/api/desktop')).text(); }
+
   private exited() { const child = this.child!; return child.exitCode !== null ? Promise.resolve(child.exitCode) : new Promise<number | null>((resolve) => child.once('exit', resolve)); }
   async stop() { const exited = this.exited(); this.send({ type: 'stop' }); return exited; }
   /** Closes the pipe, as Windows does when the app ends in any way. */

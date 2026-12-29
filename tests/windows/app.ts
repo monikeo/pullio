@@ -25,9 +25,12 @@ export async function until<T>(what: string, check: () => T | Promise<T>, timeou
   throw new Error(`${what} did not happen within ${timeoutMs / 1000} s${last ? ` (${last})` : ''}`);
 }
 export const same = (actual: unknown, expected: unknown, what: string) => { if (actual !== expected) throw new Error(`${what}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`); };
-export const powershell = (script: string) => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(`$ProgressPreference='SilentlyContinue'; ${script}`, 'utf16le').toString('base64')], { encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+export const powershell = (script: string) => {
+  try { return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-OutputFormat', 'Text', '-EncodedCommand', Buffer.from(`$ProgressPreference='SilentlyContinue'; ${script}`, 'utf16le').toString('base64')], { encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'] }).trim(); }
+  catch (error: any) { throw new Error(`PowerShell: ${String(error.stderr || error.code || 'failed').trim().slice(0, 300)} (${script.slice(-160)})`); }
+};
 export const registry = (key: string, name = '') => { try { return execFileSync('reg.exe', ['query', key, ...(name ? ['/v', name] : ['/ve'])], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return ''; } };
-export const files = () => fs.existsSync(folder) ? fs.readdirSync(folder) : [];
+export const files = (place = folder) => fs.existsSync(place) ? fs.readdirSync(place) : [];
 
 interface Row { ProcessId: number; ParentProcessId: number; Name: string; Cpu: number; Memory: number }
 /** Pullio and everything it started, with processor time in ms and private memory in bytes. */
@@ -48,6 +51,21 @@ const FIND_WINDOW = `Add-Type -TypeDefinition 'using System; using System.Text; 
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int length);
   [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, IntPtr first, IntPtr second);
+  struct Box { public int Left, Top, Right, Bottom; }
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Box box);
+  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr window, int index);
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  public static string Offer(int id, int right, int bottom) {
+    string found = "none";
+    EnumWindows((window, extra) => {
+      uint owner; GetWindowThreadProcessId(window, out owner); var text = new StringBuilder(99); GetWindowText(window, text, 99);
+      if (owner != id || text.ToString() != "Download with Pullio" || !IsWindowVisible(window)) return true;
+      Box box; GetWindowRect(window, out box); uint front; GetWindowThreadProcessId(GetForegroundWindow(), out front);
+      found = (right - box.Right) + " " + (bottom - box.Bottom) + ((GetWindowLong(window, -20) & 8) != 0 ? " on top" : "") + (front == id ? " in front" : "");
+      return false;
+    }, IntPtr.Zero);
+    return found;
+  }
   public static string Find(int id, bool close) {
     string found = "none";
     EnumWindows((window, extra) => {
@@ -60,6 +78,12 @@ const FIND_WINDOW = `Add-Type -TypeDefinition 'using System; using System.Text; 
   }
 }'; `;
 export const windowState = () => powershell(`${FIND_WINDOW}[PullioWindow]::Find((Get-Process Pullio).Id, $false)`) as 'visible' | 'hidden' | 'none';
+/** The small window: its distance from the right and the bottom of the screen, and whether it took the keyboard ("in front"). */
+export const offerState = () => powershell(`${FIND_WINDOW}Add-Type -AssemblyName System.Windows.Forms; $a=[Windows.Forms.Screen]::PrimaryScreen.WorkingArea; [PullioWindow]::Offer((Get-Process Pullio).Id, $a.Right, $a.Bottom)`);
+/** Copies text like another program, or like a password manager. With `times`, again and again: this fails when Pullio gets in the way. */
+export const copy = (text: string, isPrivate = false, times = 1) => powershell(`$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Windows.Forms; foreach ($i in 1..${times}) { $d=New-Object Windows.Forms.DataObject; $d.SetText('${text}'); ${isPrivate ? "$d.SetData('ExcludeClipboardContentFromMonitorProcessing', (New-Object IO.MemoryStream(,[byte[]](1,0,0,0)))); " : ''}[Windows.Forms.Clipboard]::SetDataObject($d, $true); if ($i -lt ${times}) { Start-Sleep -Milliseconds 400 } }`);
+/** Opens the window, or leaves it open. */
+export const showWindow = async () => { launch(); await until('the window', () => windowState() === 'visible'); };
 /** Like a click on the X. */
 export const closeWindow = () => same(powershell(`${FIND_WINDOW}[PullioWindow]::Find((Get-Process Pullio).Id, $true)`), 'visible', 'the window to close');
 
@@ -75,14 +99,24 @@ export function launch(...args: string[]) {
   const output = fs.openSync(path.join(results, 'app-output.log'), 'a');
   spawn(exe, args, { detached: true, stdio: ['ignore', output, output] }).unref(); fs.closeSync(output);
 }
+async function pageAt(address: RegExp) {
+  if (!browser?.isConnected()) browser = await chromium.connectOverCDP(`http://127.0.0.1:${DEBUG_PORT}`, { timeout: 2000 });
+  return browser.contexts().flatMap((context) => context.pages()).find((item) => address.test(item.url()));
+}
 /** The page in the app's window, once Pullio shows. */
 export async function page(timeoutMs = 45_000): Promise<Page> {
   return until('the window', async () => {
-    if (!browser?.isConnected()) browser = await chromium.connectOverCDP(`http://127.0.0.1:${DEBUG_PORT}`, { timeout: 2000 });
-    const found = browser.contexts().flatMap((context) => context.pages()).find((item) => /^http:\/\/127\.0\.0\.1:\d+\/$/.test(item.url()));
-    if (!found) return null;
-    await found.getByRole('navigation').getByRole('button').first().waitFor({ timeout: 1500 });
-    return found;
+    const found = await pageAt(/^http:\/\/127\.0\.0\.1:\d+\/$/);
+    await found?.getByRole('navigation').getByRole('button').first().waitFor({ timeout: 1500 });
+    return found ?? null;
+  }, timeoutMs);
+}
+/** The page in the small window, once it shows this text. */
+export async function offerPage(text: string, timeoutMs = 20_000): Promise<Page> {
+  return until(`the small window with "${text}"`, async () => {
+    const found = await pageAt(/\/desktop\/offer$/);
+    await found?.getByRole('dialog').filter({ hasText: text }).waitFor({ timeout: 1000 });
+    return found ?? null;
   }, timeoutMs);
 }
 export const disconnect = async () => { await browser?.close().catch(() => {}); browser = null; };
@@ -90,7 +124,7 @@ export const openTab = async (win: Page, name: string) => { await win.evaluate((
 /** Runs code in the page without Playwright, which would take over the page's downloads. */
 export async function evaluate(expression: string): Promise<unknown> {
   const targets: any[] = await (await fetch(`http://127.0.0.1:${DEBUG_PORT}/json`)).json();
-  const target = targets.find((item) => item.type === 'page' && item.url.startsWith('http://127.0.0.1:')); if (!target) throw new Error('no page');
+  const target = targets.find((item) => item.type === 'page' && /^http:\/\/127\.0\.0\.1:\d+\/$/.test(item.url)); if (!target) throw new Error('no page');
   const socket = new WebSocket(target.webSocketDebuggerUrl); await new Promise((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject); });
   try {
     return await new Promise((resolve, reject) => {

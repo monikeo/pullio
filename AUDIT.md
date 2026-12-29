@@ -269,6 +269,24 @@ GitHub Actions builds the installer, installs it on a clean Windows Server 2025 
 - Known problems in packages: 0 in npm. For the 456 Rust packages, only three "no longer maintained" notes, all in a Linux-only part.
 - Not covered: the installer has no publisher certificate, so Windows warns when it is started. Other programs running under the same Windows account can read what the app can read.
 
+### Smart copy and the browser button (after 2.2.0, not released yet)
+
+Checked in the installed app on the same kind of machine, in run 52572089390. All 26 checks of that run passed: 22 on using the app and 4 on updating it.
+
+| Check | Status |
+| :--- | :--- |
+| Smart copy is off at first. Then a copied video link is offered next to the clock, without taking the keyboard | PASS |
+| Other text, links copied in Pullio itself, and copies marked as private are left alone | PASS |
+| Copying in other programs while Smart copy is on | FIXED: Pullio read too early, and a copy in the installed-app test failed. It now waits a quarter second, and 15 of 15 copies worked there. A stand-in with the same reading steps on Windows 11: 4 of 12 failed before, 0 of 12 after |
+| The browser button is off until it is set up; its steps open in the browser | PASS |
+| The button's code in real Edge and Chrome 159, on a stand-in page at a YouTube address with strict script rules | PASS |
+| The button starts Pullio, which then shows only the small window | PASS |
+| A download from the small window goes on when that closes at once | PASS |
+| A download cancelled in its first moment | FIXED: it was still added. Checked with a real download on Windows 11, outside the installed app |
+| Dragging the button into a real bookmarks bar, Firefox, and the real YouTube page | NOT TESTED |
+
+Copied text is read only while Smart copy is on. It stays on the computer, is not saved, and no website is contacted before a click.
+
 ## 7. Still open
 
 1. Douyin, XiaoHongShu, Vimeo, and Reddit with real cookies.
@@ -278,4 +296,5 @@ GitHub Actions builds the installer, installs it on a clean Windows Server 2025 
 5. The Windows app on a real Windows 10 PC.
 6. A publisher certificate for the Windows installer.
 7. Installing an update from a real GitHub release in the installed app.
+8. The browser button in a real bookmarks bar, in Firefox, and on the real YouTube page.
 
