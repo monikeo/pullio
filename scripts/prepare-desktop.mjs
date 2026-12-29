@@ -23,7 +23,19 @@ await bundleServer(path.join(out, 'dist', 'server.cjs'));
 const tools = { 'pullio-core.exe': process.execPath, 'ffmpeg.exe': ffmpeg, 'yt-dlp.exe': path.join(root, 'node_modules', 'youtube-dl-exec', 'bin', 'yt-dlp.exe') };
 for (const [name, source] of Object.entries(tools)) fs.copyFileSync(source, path.join(out, 'bin', name));
 const run = (name, ...args) => execFileSync(path.join(out, 'bin', name), args, { encoding: 'utf8' }).split('\n')[0].trim();
-const versions = { node: run('pullio-core.exe', '--version'), ffmpeg: run('ffmpeg.exe', '-version'), ytDlp: run('yt-dlp.exe', '--version') };
+
+// ── These programs go to other people's computers, so each has to prove that it is the original ──────
+
+// GitHub's checksum of ffmpeg-win32-x64 in the release b6.1.1 of eugeneware/ffmpeg-static. A new version needs a new one.
+const FFMPEG_SHA256 = '04e1307997530f9cf2fe35cba2ca7e8875ca91da02f89d6c7243df819c94ad00';
+if (crypto.createHash('sha256').update(fs.readFileSync(path.join(out, 'bin', 'ffmpeg.exe'))).digest('hex') !== FFMPEG_SHA256) throw new Error('ffmpeg.exe is not the expected file. After updating ffmpeg-static, put the checksum from its release page in this script.');
+const signer = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', "$s = Get-AuthenticodeSignature -LiteralPath $env:PULLIO_CHECK; \"$($s.Status) $($s.SignerCertificate.Subject)\""], { encoding: 'utf8', env: { ...process.env, PULLIO_CHECK: path.join(out, 'bin', 'pullio-core.exe') } }).trim();
+if (!signer.startsWith('Valid CN=OpenJS Foundation,')) throw new Error(`Node.js is not signed by the OpenJS Foundation: ${signer}`);
+const versions = { node: run('pullio-core.exe', '--version'), ffmpeg: run('ffmpeg.exe', '-version') };
+// yt-dlp locks its releases, and GitHub signs a list of their files. This needs the GitHub command line tool.
+const ytDlpRelease = JSON.parse(execFileSync('gh', ['api', 'repos/yt-dlp/yt-dlp/releases/latest'], { encoding: 'utf8' })).tag_name;
+execFileSync('gh', ['release', 'verify-asset', ytDlpRelease, path.join(out, 'bin', 'yt-dlp.exe'), '--repo', 'yt-dlp/yt-dlp'], { stdio: ['ignore', 'ignore', 'inherit'] });
+versions.ytDlp = run('yt-dlp.exe', '--version');
 
 // ── Licenses of everything inside ────────────────────────────────────────────
 

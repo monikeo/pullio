@@ -38,6 +38,8 @@ jobs:
           restore-keys: desktop-${{ runner.os }}-
 
       - name: Gather the app's files
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: node scripts/prepare-desktop.mjs
 
       - name: Build the installer

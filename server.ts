@@ -378,7 +378,7 @@ async function readEngineJson(url: string, args: string[], limits: { timeoutMs: 
       return readEngineJson(url, args, limits, signal, retry, false);
     }
     if (retry < 1 && !isAbortError(err) && NETWORK_FAILURE.test(String(err?.stderr || ''))) {
-      log.warn("YT-DLP", `Analysis attempt ${retry + 1} failed for ${url}. Retrying over IPv4...`);
+      log.warn("YT-DLP", `Analysis attempt ${retry + 1} failed for ${new URL(url).hostname}. Retrying over IPv4...`);
       await run.release(false);
       return readEngineJson(url, args, limits, signal, retry + 1, useWorker);
     }
