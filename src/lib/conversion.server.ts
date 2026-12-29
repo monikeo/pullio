@@ -157,9 +157,11 @@ export function conversionPlans(job: Parameters<typeof buildConversionArgs>[0] &
   if (fast && video && chip && CHIP_ENCODERS[chip]) {
     const settings = [...CHIP_ENCODERS[chip], ...VIDEO_ENCODERS[format].slice(H264.length)];
     plans.unshift({ method: 'chip', input: [], output: ['-vf', videoFilter(job.videoResolution).replace(/yuv420p$/, 'nv12'), ...settings] });
-    // Intel can keep the frames on the chip from start to finish when the picture stays as it is.
-    if (chip === 'h264_qsv' && keepsPicture && ['h264', 'hevc', 'vp9'].includes(video.codec) && video.width % 2 === 0 && video.height % 2 === 0) {
-      plans.unshift({ method: 'chip', input: ['-hwaccel', 'qsv', '-hwaccel_output_format', 'qsv'], output: settings });
+    // Intel can also decode and resize, so the frames never leave the chip.
+    if (chip === 'h264_qsv' && video.plain && ['h264', 'hevc', 'vp9'].includes(video.codec) && video.width % 2 === 0 && video.height % 2 === 0) {
+      const ratio = limit / Math.min(video.width, video.height); const resized = (side: number) => 2 * Math.round(side * ratio / 2);
+      const resize = ratio < 1 ? ['-vf', `scale_qsv=w=${resized(video.width)}:h=${resized(video.height)}:mode=hq`] : [];
+      plans.unshift({ method: 'chip', input: ['-hwaccel', 'qsv', '-hwaccel_output_format', 'qsv'], output: [...resize, ...settings] });
     }
   }
 

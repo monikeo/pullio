@@ -289,7 +289,11 @@ test('videos that already fit are copied, and others use the graphics chip or th
 
   const hevc = describeInput('hevc (Main) (hvc1 / 0x31637668), yuv420p(tv), 1920x1080');
   assert.equal(ways(hevc, { videoMode: 'fast' }, 'h264_qsv'), 'chip chip processor');
-  assert.equal(ways(hevc, { videoMode: 'fast', videoResolution: '720p' }, 'h264_qsv'), 'chip processor');
+  const shrunk = (video: string, videoResolution: string) => conversionPlans({ targetFormat: 'mp4', videoMode: 'fast', videoResolution }, describeInput(video), 'h264_qsv')[0].output.join(' ');
+  assert.match(shrunk('hevc (Main), yuv420p(tv), 1920x1080', '720p'), /^-vf scale_qsv=w=1280:h=720:mode=hq -c:v h264_qsv/);
+  assert.match(shrunk('hevc (Main), yuv420p(tv), 720x1280', '480p'), /scale_qsv=w=480:h=854:/, 'the short side of a portrait video is capped');
+  assert.doesNotMatch(shrunk('hevc (Main), yuv420p(tv), 1280x720', '1080p'), /scale_qsv/, 'never made larger');
+  assert.match(shrunk('hevc (Main 10), yuv420p10le(tv), 1920x1080', '720p'), /^-vf scale=/, '10-bit video is prepared by the processor');
   assert.equal(ways(hevc, { videoMode: 'fast' }, 'h264_nvenc'), 'chip processor');
   assert.equal(ways(hevc, { videoMode: 'fast' }), 'processor');
   assert.equal(ways(hevc, { videoMode: 'small' }, 'h264_qsv'), 'processor');
