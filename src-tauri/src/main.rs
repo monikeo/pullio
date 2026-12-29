@@ -48,6 +48,9 @@ struct State {
     page_ready: bool,
     /// Changes whenever the window opens or closes, so an old clean-up knows that it is outdated.
     turn: u64,
+    update: Option<server::Update>,
+    /// The server has just confirmed the waiting update again. Without that, it is not installed.
+    update_checked: bool,
     quitting: bool,
 }
 
@@ -68,12 +71,14 @@ fn main() {
         // First, so a second start of Pullio only wakes up the first one.
         .plugin(tauri_plugin_single_instance::init(|app, args, _folder| {
             if args.iter().any(|arg| arg == "--quit") {
+                // An installer is asking, so a second one must not start.
+                lock(app).update = None;
                 quit(app);
             } else {
                 open_window(app, link_in(&args));
             }
         }))
-        .plugin(tauri_plugin_autostart::Builder::new().args(["--hidden"]).app_name("Pullio").build())
+
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .manage(Shell::default())
@@ -387,24 +392,33 @@ fn ask_to_quit(app: &AppHandle) {
         });
 }
 
-/// Let the server save its work, then end. The window goes at once.
+/// Let the server save its work, then install a waiting update, then end. The window goes at once.
 fn quit(app: &AppHandle) {
-    {
+    let update = {
         let mut state = lock(app);
         if state.quitting {
             return;
         }
         state.quitting = true;
-    }
+        state.update_checked = false;
+        state.update.is_some()
+    };
     if let Some(window) = app.get_webview_window(WINDOW) {
         let _ = window.hide();
     }
-    server::send(app, &json!({ "type": "stop" }));
+    server::send(app, &json!({ "type": "stop", "update": update }));
     let app = app.clone();
     thread::spawn(move || {
         let end = Instant::now() + Duration::from_secs(12);
         while lock(&app).to_server.is_some() && Instant::now() < end {
             thread::sleep(Duration::from_millis(50));
+        }
+        let update = {
+            let mut state = lock(&app);
+            if state.update_checked { state.update.take() } else { None }
+        };
+        if let Some(update) = update {
+            server::install(&app, &update);
         }
         app.exit(0);
     });

@@ -124,9 +124,9 @@ test('settings, folders and notifications go through the app, and survive a rest
   const directory = temporary(t, 'settings'); const shell = new FakeShell(directory); t.after(() => shell.dispose()); await shell.start(); await shell.open();
   const post = (address: string, body: unknown = {}) => shell.request(`/api/desktop${address}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const read = async () => (await shell.request('/api/desktop')).json();
-  assert.deepEqual(await read(), { version: JSON.parse(fs.readFileSync('package.json', 'utf8')).version, folder: path.join(directory, 'Downloads', 'Pullio'), keepRunning: true, autostart: false });
+  assert.deepEqual(await read(), { version: JSON.parse(fs.readFileSync('package.json', 'utf8')).version, folder: path.join(directory, 'Downloads', 'Pullio'), keepRunning: true, autoUpdate: true, autostart: false, update: { version: JSON.parse(fs.readFileSync('package.json', 'utf8')).version, phase: 'off' } });
 
-  assert.equal((await post('/settings', { keepRunning: false, autostart: true })).status, 200); assert.equal(shell.autostart, true);
+  assert.equal((await post('/settings', { keepRunning: false, autostart: true, autoUpdate: false })).status, 200); assert.equal(shell.autostart, true);
   assert.equal((await post('/settings', { keepRunning: 'yes' })).status, 400);
   shell.refuseAutostart = true; const refused = await post('/settings', { autostart: false }); assert.equal(refused.status, 502); assert.match((await refused.json()).error, /Windows did not change/);
 
@@ -148,7 +148,7 @@ test('settings, folders and notifications go through the app, and survive a rest
   shell.send({ type: 'tray-notice-shown' });
 
   await shell.stop(); await shell.start(); await shell.open();
-  assert.deepEqual({ ...await read(), version: '' }, { version: '', folder: chosen, keepRunning: false, autostart: true });
+  assert.deepEqual({ ...await read(), version: '', update: null }, { version: '', folder: chosen, keepRunning: false, autoUpdate: false, autostart: true, update: null });
   assert.deepEqual([shell.ready.keepRunning, shell.ready.trayNotice, shell.ready.folder], [false, false, chosen]);
   const script = await (await shell.request('/desktop/state.js')).text(); const stored: Record<string, string> = {};
   const storage = { getItem: () => null, clear() {}, setItem: (name: string, value: string) => { stored[name] = value; } }; const window: Record<string, unknown> = {};

@@ -4,7 +4,7 @@
 //! The page in the window has no access to Windows at all: it asks the server, and the server can
 //! only send the few requests in `receive`.
 
-use crate::{lock, open_folder, page_event, start_address, system, Shell, WINDOW};
+use crate::{lock, open_folder, page_event, quit, start_address, system, Shell, WINDOW};
 use serde_json::{json, Value};
 use std::{
     error::Error,
@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Manager};
-use tauri_plugin_autostart::ManagerExt;
+
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tauri_plugin_notification::NotificationExt;
 
@@ -25,6 +25,32 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// The server is started again when it stops by itself, but not forever.
 const STARTS: usize = 3;
 const WITHIN: Duration = Duration::from_secs(10 * 60);
+
+/// A new version that the server has downloaded and whose signature it has checked.
+pub struct Update {
+    installer: PathBuf,
+    restart: bool,
+    hidden: bool,
+}
+
+/// Runs the installer without questions. It starts Pullio again when `restart` says so.
+pub fn install(app: &AppHandle, update: &Update) {
+    let mut installer = Command::new(&update.installer);
+    installer.arg("/UPDATE").arg(if update.restart && !update.hidden { "/P" } else { "/S" });
+    if update.restart {
+        installer.arg("/R");
+    }
+    if update.hidden {
+        installer.args(["/ARGS", "--hidden"]);
+    }
+    // Not the program folder, which the installer has to replace.
+    if let Ok(data) = app.path().app_local_data_dir() {
+        installer.current_dir(plain(data));
+    }
+    if let Err(error) = installer.spawn() {
+        eprintln!("The update could not start: {error}");
+    }
+}
 
 pub fn start(app: &AppHandle) -> Result<(), Box<dyn Error>> {
     let core = plain(app.path().resource_dir()?).join("core");
@@ -108,6 +134,22 @@ fn receive(app: &AppHandle, message: Value) {
             }
         }
         "settings" => remember_settings(app, &message),
+        "update" => {
+            let now = message["now"].as_bool().unwrap_or_default();
+            let installer = PathBuf::from(text("path"));
+            // Only from Pullio's own folder. Without a path, a waiting update is dropped.
+            let folder = app.path().app_local_data_dir().map(|data| plain(data).join("pullio-data").join("updates"));
+            let known = folder.is_ok_and(|folder| installer.parent() == Some(folder.as_path()));
+            lock(app).update = known.then(|| Update {
+                installer,
+                restart: now,
+                hidden: message["hidden"].as_bool().unwrap_or_default(),
+            });
+            if known && now {
+                quit(app);
+            }
+        }
+        "update-checked" => lock(app).update_checked = true,
         "activity" => {
             let (downloads, conversions) = (number("downloads"), number("conversions"));
             {
@@ -131,13 +173,7 @@ fn receive(app: &AppHandle, message: Value) {
             let _ = app.notification().builder().title(text("title")).body(text("body")).show();
         }
         "autostart" => {
-            let manager = app.autolaunch();
-            let answer = match message["enabled"].as_bool() {
-                Some(true) => manager.enable(),
-                Some(false) => manager.disable(),
-                None => Ok(()),
-            };
-            let answer = answer.and_then(|()| manager.is_enabled());
+            let answer = system::autostart(message["enabled"].as_bool());
             reply(app, &message["id"], answer.map(Value::from).map_err(|error| error.to_string()));
         }
         "choose-folder" => {

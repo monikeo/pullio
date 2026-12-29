@@ -1,13 +1,55 @@
 import { useEffect, useState } from 'react';
 import { FolderOpen, Loader2, MonitorDown } from 'lucide-react';
-import { DesktopSettings, desktopRequest, showInFolder } from '../lib/desktop';
+import { DesktopSettings, UpdateStatus, desktopRequest, showInFolder } from '../lib/desktop';
 
 const BUTTON = 'px-3 py-2 rounded-[8px] text-xs font-bold min-h-[36px] cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-60';
+
+/** The installed version, and what is new. */
+function UpdateRow({ first }: { first: UpdateStatus }) {
+  const [update, setUpdate] = useState(first);
+  const [error, setError] = useState<string | null>(null);
+  const isBusy = update.phase === 'checking' || update.phase === 'downloading';
+
+  useEffect(() => {
+    if (!isBusy) return;
+    const timer = setInterval(() => { desktopRequest<UpdateStatus>('/update').then(setUpdate, () => {}); }, 700);
+    return () => clearInterval(timer);
+  }, [isBusy]);
+
+  const act = async (action: 'check' | 'install') => {
+    setError(null);
+    try { setUpdate(await desktopRequest<UpdateStatus>(`/update/${action}`, {}, 60_000)); } catch (reason) { setError((reason as Error).message); }
+  };
+
+  const text = {
+    off: 'This test version does not look for updates.',
+    idle: 'Pullio looks for a new version once a day.',
+    checking: 'Looking for a new version…',
+    current: 'You have the newest version.',
+    downloading: `Downloading Pullio ${update.next}: ${update.progress ?? 0}%`,
+    ready: `Pullio ${update.next} is ready. It was checked and is signed by Pullio.`,
+    failed: update.error,
+  }[update.phase];
+
+  return (
+    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="min-w-0">
+        <h4 className="text-xs font-bold text-white">Version {update.version}</h4>
+        <p role={update.phase === 'failed' ? 'alert' : 'status'} className={`text-xs mt-1 ${update.phase === 'failed' ? 'text-red-300' : 'text-neutral-300'}`}>{text}</p>
+        {error && <p role="alert" className="text-xs mt-1 text-red-300">{error}</p>}
+      </div>
+      {update.phase !== 'off' && <button type="button" disabled={isBusy} onClick={() => void act(update.phase === 'ready' ? 'install' : 'check')}
+        className={`${BUTTON} shrink-0 ${update.phase === 'ready' ? 'btn-accent' : 'bg-white/5 hover:bg-white/10 border border-white/10 text-neutral-200'}`}>
+        {isBusy && <Loader2 className="size-3.5 animate-spin" />} {update.phase === 'ready' ? 'Restart and update' : 'Check for updates'}
+      </button>}
+    </div>
+  );
+}
 
 /** Desktop app only: where files go, and how the app behaves in Windows. */
 export default function DesktopSettingsCard() {
   const [settings, setSettings] = useState<DesktopSettings | null>(null);
-  const [busy, setBusy] = useState<'folder' | 'keepRunning' | 'autostart' | null>(null);
+  const [busy, setBusy] = useState<'folder' | 'keepRunning' | 'autostart' | 'autoUpdate' | null>(null);
   const [message, setMessage] = useState<{ text: string; isError?: boolean } | null>(null);
 
   useEffect(() => {
@@ -29,7 +71,7 @@ export default function DesktopSettingsCard() {
     return changed ? 'New files go to this folder. Earlier files stay where they are.' : null;
   });
 
-  const toggle = (name: 'keepRunning' | 'autostart', enabled: boolean) => run(name, async () => {
+  const toggle = (name: 'keepRunning' | 'autostart' | 'autoUpdate', enabled: boolean) => run(name, async () => {
     const show = (checked: boolean) => setSettings((value) => value && { ...value, [name]: checked });
     show(enabled);
     try { await desktopRequest('/settings', { [name]: enabled }); } catch (error) { show(!enabled); throw error; }
@@ -60,7 +102,8 @@ export default function DesktopSettingsCard() {
       {([
         ['keepRunning', 'Keep running when the window is closed', 'Downloads continue, and Pullio stays next to the clock. Quit it from that icon.'],
         ['autostart', 'Start with Windows', 'Pullio starts in the background when you sign in'],
-      ] as const).map(([name, title, help]) => (
+        ['autoUpdate', 'Update automatically', 'New versions are checked and installed when you quit Pullio or do not use it'],
+      ] as const).filter(([name]) => name !== 'autoUpdate' || settings && settings.update.phase !== 'off').map(([name, title, help]) => (
         <label key={name} className="flex items-center justify-between gap-3 cursor-pointer min-h-11">
           <span>
             <span className="text-xs font-bold text-white block">{title}</span>
@@ -70,6 +113,8 @@ export default function DesktopSettingsCard() {
             className="size-5 accent-[var(--accent)] rounded cursor-pointer shrink-0 disabled:opacity-40" />
         </label>
       ))}
+
+      {settings && <UpdateRow first={settings.update} />}
 
       {message && <p role={message.isError ? 'alert' : 'status'} className={`text-xs ${message.isError ? 'text-red-300' : 'text-emerald-300'}`}>{message.text}</p>}
     </section>

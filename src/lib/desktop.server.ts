@@ -6,6 +6,7 @@ import readline from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { writeInOneStep } from './savedFiles.server';
+import { Updater, updateSource } from './updater.server';
 
 /** What the desktop app hands to the server it starts. */
 export interface DesktopStart {
@@ -17,12 +18,13 @@ export interface DesktopStart {
   downloads: string;
 }
 
-interface DesktopSettings { folder: string; keepRunning: boolean; trayNoticeShown: boolean }
+interface DesktopSettings { folder: string; keepRunning: boolean; trayNoticeShown: boolean; autoUpdate: boolean }
 type Reply = { value?: unknown; error?: string };
 
 const SESSION_COOKIE = 'pullio_window';
 const STATE_KEY = /^(?:pullio|mediagrabber)[\w.-]{0,60}$/;
 const MAX_STATE_BYTES = 6 * 1024 * 1024;
+
 
 /** Read and remove the desktop settings from the environment, so yt-dlp and FFmpeg never inherit them. */
 export function readDesktopStart(environment: NodeJS.ProcessEnv = process.env): DesktopStart | null {
@@ -58,14 +60,19 @@ export class DesktopConnection {
   private state: Record<string, string> = {};
   private writing: Promise<void> = Promise.resolve();
   private lastActivity = '';
+  private running = 0;
+  private quietTimer?: ReturnType<typeof setTimeout>;
+  private readonly updates = updateSource();
+  readonly updater: Updater;
 
-  constructor(private readonly start: DesktopStart, directory: string, private readonly options: { version: string; stop: () => void; input?: Readable; output?: Writable }) {
+  constructor(private readonly start: DesktopStart, directory: string, private readonly options: { version: string; stop: () => void; openPages: () => number; input?: Readable; output?: Writable }) {
     this.settingsFile = path.join(directory, 'desktop.json'); this.stateFile = path.join(directory, 'window-state.json');
     const saved = this.readJson(this.settingsFile);
     this.settings = {
       folder: typeof saved.folder === 'string' && path.isAbsolute(saved.folder) ? saved.folder : path.join(start.downloads, 'Pullio'),
-      keepRunning: saved.keepRunning !== false, trayNoticeShown: saved.trayNoticeShown === true,
+      keepRunning: saved.keepRunning !== false, trayNoticeShown: saved.trayNoticeShown === true, autoUpdate: saved.autoUpdate !== false,
     };
+    this.updater = new Updater({ ...this.updates, version: options.version, directory: path.join(directory, 'updates'), onReady: (version) => void this.offerUpdate(version) });
     this.state = this.cleanState(this.readJson(this.stateFile)) || {};
     const lines = readline.createInterface({ input: options.input || process.stdin });
     lines.on('line', (line) => this.receive(line));
@@ -74,18 +81,50 @@ export class DesktopConnection {
 
   // ── To and from the app ──────────────────────────────────────────────────
 
-  send(message: Record<string, unknown>) {
-    (this.options.output || process.stdout).write(`${JSON.stringify(message)}\n`);
+  send(message: Record<string, unknown>): Promise<void> {
+    return new Promise((resolve) => { (this.options.output || process.stdout).write(`${JSON.stringify(message)}\n`, () => resolve()); });
   }
 
   /** Tell the app that the window can open. */
-  ready(port: number) { this.send({ type: 'ready', port, ...this.shellSettings() }); }
+  ready(port: number) {
+    this.send({ type: 'ready', port, ...this.shellSettings() });
+    this.updater.schedule(() => this.settings.autoUpdate, this.updates.firstMs);
+  }
 
   /** Report running work, for the tray icon and before quitting. */
   activity(downloads: number, conversions: number) {
     const text = `${downloads}/${conversions}`;
     if (text === this.lastActivity) return;
-    this.lastActivity = text; this.send({ type: 'activity', downloads, conversions });
+    this.lastActivity = text; this.running = downloads + conversions; this.send({ type: 'activity', downloads, conversions });
+    if (!this.running) this.updateWhenQuiet();
+  }
+
+  // ── Updates ──────────────────────────────────────────────────────────────
+
+  /** A checked installer is ready. Automatic updates install it when Pullio quits, or while nobody uses it. */
+  private async offerUpdate(version: string) {
+    if (!this.settings.autoUpdate || !this.updater.mayInstallAlone()) return;
+    try { this.send({ type: 'update', path: await this.updater.installer(), now: false }); } catch { return; }
+    if (this.options.openPages()) this.notify(`Pullio ${version} is ready`, 'It installs when you quit Pullio. To use it now, open Settings.');
+    this.updateWhenQuiet();
+  }
+
+  /** Call when the window's page closes or the last work ends. */
+  updateWhenQuiet() {
+    clearTimeout(this.quietTimer);
+    if (this.updater.status().phase !== 'ready') return;
+    this.quietTimer = setTimeout(async () => {
+      if (!this.settings.autoUpdate || this.running || this.options.openPages() || !this.updater.mayInstallAlone()) return;
+      try { this.send({ type: 'update', path: await this.updater.installer(), now: true, hidden: true }); } catch { /* It is looked up again tomorrow. */ }
+    }, this.updates.quietMs ?? 60_000);
+    this.quietTimer.unref();
+  }
+
+  /** The app quits. A waiting update can be days old, so it is only installed when it passes the check again. */
+  private async quit(update: boolean) {
+    clearTimeout(this.quietTimer); this.updater.stop();
+    if (update) try { await this.updater.installer(); this.updater.countTry(); await this.send({ type: 'update-checked' }); } catch (error) { console.error(`The update was not installed: ${(error as Error).message}`); }
+    this.options.stop();
   }
 
   private ask(message: Record<string, unknown>, timeoutMs: number): Promise<Reply> {
@@ -101,7 +140,7 @@ export class DesktopConnection {
     let message: any;
     try { message = JSON.parse(line); } catch { return; }
     if (message?.type === 'reply') this.waiting.get(message.id)?.({ value: message.value, error: typeof message.error === 'string' ? message.error : undefined });
-    else if (message?.type === 'stop') this.options.stop();
+    else if (message?.type === 'stop') void this.quit(message.update === true);
     else if (message?.type === 'tray-notice-shown') this.update({ trayNoticeShown: true });
   }
 
@@ -178,8 +217,10 @@ export class DesktopConnection {
     router.get('/', async (_req, res) => {
       const autostart = await this.ask({ type: 'autostart' }, 5000);
       res.setHeader('Cache-Control', 'no-store');
-      res.json({ version: this.options.version, folder: this.settings.folder, keepRunning: this.settings.keepRunning, autostart: autostart.value === true });
+      res.json({ version: this.options.version, folder: this.settings.folder, keepRunning: this.settings.keepRunning, autoUpdate: this.settings.autoUpdate, autostart: autostart.value === true, update: this.updater.status() });
     });
+
+    router.get('/update', (_req, res) => { res.setHeader('Cache-Control', 'no-store'); res.json(this.updater.status()); });
 
     router.put('/state', express.json({ limit: MAX_STATE_BYTES }), async (req, res) => {
       const state = this.cleanState(req.body);
@@ -191,15 +232,29 @@ export class DesktopConnection {
     router.use(express.json({ limit: '16kb' }));
 
     router.post('/settings', async (req, res) => {
-      const { keepRunning, autostart } = req.body || {};
-      if (![keepRunning, autostart].every((value) => value === undefined || typeof value === 'boolean')) return failure(res, 'Choose on or off.', 400);
+      const { keepRunning, autostart, autoUpdate } = req.body || {};
+      if (![keepRunning, autostart, autoUpdate].every((value) => value === undefined || typeof value === 'boolean')) return failure(res, 'Choose on or off.', 400);
       if (keepRunning !== undefined) await this.update({ keepRunning });
+      if (autoUpdate !== undefined) {
+        await this.update({ autoUpdate });
+        const { phase, next } = this.updater.status();
+        if (!autoUpdate) this.send({ type: 'update', path: null, now: false });
+        else if (phase === 'ready') void this.offerUpdate(next!);
+        else void this.updater.check();
+      }
       let current: Reply = {};
       if (autostart !== undefined) {
         current = await this.ask({ type: 'autostart', enabled: autostart }, 10_000);
         if (current.error || current.value !== autostart) return failure(res, 'Windows did not change this setting. Check Settings > Apps > Startup in Windows.', 502);
       }
-      res.json({ keepRunning: this.settings.keepRunning, ...(autostart === undefined ? {} : { autostart }) });
+      res.json({ keepRunning: this.settings.keepRunning, autoUpdate: this.settings.autoUpdate, ...(autostart === undefined ? {} : { autostart }) });
+    });
+
+    router.post('/update/check', (_req, res) => { void this.updater.check(); res.status(202).json(this.updater.status()); });
+
+    router.post('/update/install', async (_req, res) => {
+      if (this.running) return failure(res, 'Something is still running. Wait until it has finished, then update.', 409);
+      try { this.send({ type: 'update', path: await this.updater.installer(), now: true, hidden: false }); res.status(202).json(this.updater.status()); } catch (error) { failure(res, error, 409); }
     });
 
     // The page cannot name a folder itself. Only the Windows dialog can.

@@ -674,7 +674,7 @@ const savedAnalyses = new SavedAnalyses(path.join(STORAGE_ROOT, 'pullio-data'), 
 const savedFiles = desktopStart ? new SavedFiles(path.join(STORAGE_ROOT, 'pullio-data', 'saved-files.json')) : null;
 let stopServer: () => void = () => process.exit(0);
 let openPages = () => 0;
-const desktop = desktopStart ? new DesktopConnection(desktopStart, path.join(STORAGE_ROOT, 'pullio-data'), { version: APP_VERSION, stop: () => stopServer() }) : null;
+const desktop = desktopStart ? new DesktopConnection(desktopStart, path.join(STORAGE_ROOT, 'pullio-data'), { version: APP_VERSION, stop: () => stopServer(), openPages: () => openPages() }) : null;
 const engineWorker = new EngineWorker({
   executable: YT_DLP_PATH, directory: path.join(STORAGE_ROOT, 'pullio-data', 'engine-plugin'), cacheDirectory: path.join(STORAGE_ROOT, 'pullio-data', 'engine-cache'),
   enabled: process.env.PULLIO_ENGINE_WORKER !== '0',
@@ -1339,6 +1339,7 @@ async function startServer() {
         }
       });
       subscribedJobs.clear();
+      desktop?.updateWhenQuiet();
     });
   });
 

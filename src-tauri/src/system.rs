@@ -1,6 +1,8 @@
-//! The two Windows features that need direct system calls.
+//! The few Windows features that need more than Tauri.
 
+use auto_launch::{AutoLaunch, WindowsEnableMode};
 use std::{
+    error::Error,
     fs, io,
     os::windows::io::AsRawHandle,
     path::Path,
@@ -20,6 +22,19 @@ use windows_sys::Win32::{
         JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     },
 };
+
+/// Turns starting with Windows on or off, or only looks, and returns how it is now. It is only ever set
+/// for the person who uses Pullio, never for everyone on the computer, also when it runs as administrator.
+pub fn autostart(enable: Option<bool>) -> Result<bool, Box<dyn Error>> {
+    let program = std::env::current_exe()?;
+    let entry = AutoLaunch::new("Pullio", &program.to_string_lossy(), WindowsEnableMode::CurrentUser, &["--hidden"]);
+    match enable {
+        Some(true) => entry.enable()?,
+        Some(false) => entry.disable()?,
+        None => {}
+    }
+    Ok(entry.is_enabled()?)
+}
 
 /// 32 random bytes from Windows.
 pub fn random() -> io::Result<[u8; 32]> {

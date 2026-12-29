@@ -4,8 +4,8 @@ import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { build } from 'esbuild';
 import ffmpeg from 'ffmpeg-static';
+import { bundleServer } from './bundle-server.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const out = path.join(root, 'dist', 'desktop');
@@ -18,12 +18,7 @@ fs.mkdirSync(path.join(out, 'bin'), { recursive: true });
 fs.writeFileSync(path.join(out, 'package.json'), JSON.stringify({ name: 'pullio', version, private: true }));
 fs.cpSync(path.join(root, 'dist', 'client'), path.join(out, 'dist', 'client'), { recursive: true });
 
-// The server with its packages in one file, so the app needs no node_modules folder.
-await build({
-  entryPoints: [path.join(root, 'server.ts')], outfile: path.join(out, 'dist', 'server.cjs'),
-  bundle: true, platform: 'node', target: 'node22', format: 'cjs', minifySyntax: true, legalComments: 'none',
-  external: ['vite', 'bufferutil', 'utf-8-validate'], define: { 'process.env.NODE_ENV': '"production"' }, logLevel: 'warning',
-});
+await bundleServer(path.join(out, 'dist', 'server.cjs'));
 
 const tools = { 'pullio-core.exe': process.execPath, 'ffmpeg.exe': ffmpeg, 'yt-dlp.exe': path.join(root, 'node_modules', 'youtube-dl-exec', 'bin', 'yt-dlp.exe') };
 for (const [name, source] of Object.entries(tools)) fs.copyFileSync(source, path.join(out, 'bin', name));
