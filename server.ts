@@ -25,7 +25,7 @@ import { classifyMediaError, withoutServerDetails } from './src/lib/mediaErrors.
 import { extractMediaUrlFromText, normalizeMediaUrl } from './src/lib/mediaUrls';
 import { AnalysisPool, MediaSummary, isPlaylistUrl, parseFirstJson, platformArgs, summarizeMedia } from './src/lib/analysis.server';
 import { detectMediaFile, preferMp4Audio, shortQuality } from './src/lib/mediaFormats.server';
-import { AUDIO_TARGETS, MediaProbe, buildConversionArgs, conversionErrorMessage, lowerPriority, parseMediaProbe } from './src/lib/conversion.server';
+import { AUDIO_TARGETS, ConversionPlan, MediaProbe, MediaTracks, VideoChip, VideoMode, conversionErrorMessage, conversionPlans, lowerPriority, parseMediaProbe, parseMediaTracks, usesH264 } from './src/lib/conversion.server';
 import { CookieLeases } from './src/lib/cookieLease.server';
 import { EgressProxy, needsEgressProxy } from './src/lib/egressProxy.server';
 import { isAbortError, removeStaleToolFolders, removeToolFolder, runTool, spawnTool, stopAllProcesses, stopProcessTree } from './src/lib/processes.server';
@@ -731,6 +731,9 @@ export interface ConversionJob {
   qualityPreset?: string;
   videoResolution?: string;
   audioBitrate?: string;
+  videoMode?: VideoMode;
+  /** How the file was made: tracks copied as they are, or encoded by the graphics chip or the processor. */
+  method?: ConversionPlan['method'];
   studioPurpose?: 'preview' | 'cleanup-preview' | 'enhancement';
   enhancementSettings?: AudioEnhancementSettings;
   audioEdit?: AudioEditSettings;
@@ -783,10 +786,54 @@ function publicConversionJob(job: ConversionJob) {
 }
 
 /** Read an input's duration and tracks. FFmpeg exits with an error here because no output is requested. */
-async function probeMedia(filePath: string): Promise<MediaProbe> {
+async function probeMedia(filePath: string): Promise<MediaProbe & { tracks: MediaTracks }> {
   const output = await runTool(ffmpegPath || "ffmpeg", ["-hide_banner", "-protocol_whitelist", "file,pipe", "-i", filePath], { timeoutMs: 20_000, maxBytes: 1024 * 1024 })
     .then((result) => result.stderr, (error) => String(error?.stderr || ''));
-  return parseMediaProbe(output);
+  return { ...parseMediaProbe(output), tracks: parseMediaTracks(output) };
+}
+
+const videoChip = new VideoChip((args) => runTool(ffmpegPath || "ffmpeg", ["-hide_banner", "-nostdin", "-v", "error", ...args], { timeoutMs: 15_000, maxBytes: 1024 * 1024 }).then(() => true));
+
+/** Run FFmpeg once for a job, passing on its progress. A failure is part of the result. */
+function runConversionProcess(job: ConversionJob, args: string[], totalDuration: number, background: boolean): Promise<{ code: number | null; stderr: string; stalled: boolean; startError?: Error }> {
+  const child = spawnTool(ffmpegPath || "ffmpeg", args);
+  if (background) lowerPriority(child);
+  activeConversionProcesses.set(job.jobId, child);
+  let stderr = ""; let stalled = false;
+  // Long conversions are allowed as long as FFmpeg keeps reporting progress; a stuck process is stopped.
+  const watchdog = new StallWatchdog(() => CONVERSION_STALL_MS, () => {
+    stalled = true;
+    try { child.kill("SIGKILL"); } catch {}
+  }, 5000);
+  child.stderr!.on("data", (chunk) => {
+    watchdog.activity();
+    const line = chunk.toString();
+    stderr = (stderr + line).slice(-32_000);
+    const time = line.match(/time=(\d+):(\d+):(\d+\.?\d*)/);
+    if (!time) return;
+    if (totalDuration > 0) {
+      const seconds = Number(time[1]) * 3600 + Number(time[2]) * 60 + Number(time[3]);
+      job.progress = Math.round(Math.min(99, Math.max(1, (seconds / totalDuration) * 100)) * 10) / 10;
+      const speed = line.match(/speed=\s*([0-9.]+x)/)?.[1];
+      if (speed) {
+        job.speed = speed;
+        if (parseFloat(speed) > 0) {
+          const left = Math.max(0, Math.ceil((totalDuration - seconds) / parseFloat(speed)));
+          job.eta = `${String(Math.floor(left / 60)).padStart(2, "0")}:${String(left % 60).padStart(2, "0")}`;
+        }
+      }
+    } else job.progress = Math.min(95, job.progress + 2);
+    broadcastConvertUpdate(job.jobId);
+  });
+  return new Promise((resolve) => {
+    const finish = (code: number | null, startError?: Error) => {
+      watchdog.stop();
+      if (activeConversionProcesses.get(job.jobId) === child) activeConversionProcesses.delete(job.jobId);
+      resolve({ code, stderr, stalled, startError });
+    };
+    child.once("close", (code) => finish(code));
+    child.once("error", (error) => finish(null, error));
+  });
 }
 
 function formatBytes(bytes: number): string {
@@ -854,134 +901,68 @@ async function processConversionJob(jobId: string) {
     job.outputPath = outputPath;
     job.outputFileName = outputFileName;
 
-    const args: string[] = ["-y", "-nostdin", "-hide_banner", "-protocol_whitelist", "file,pipe", "-i", job.inputPath];
-
+    let plans: ConversionPlan[];
     if (job.studioPurpose) {
-      args.push('-map', '0:a:0', '-vn', '-map_metadata', '-1');
+      const output = ['-map', '0:a:0', '-vn', '-map_metadata', '-1'];
       if (job.enhancementSettings) {
         const filters = job.studioPurpose === 'cleanup-preview'
           ? buildAudioCleanupFilters(job.enhancementSettings)
           : buildAudioEnhancementFilters(job.enhancementSettings, job.audioEdit, sourceDuration);
-        if (filters.length) args.push('-af', filters.join(','));
+        if (filters.length) output.push('-af', filters.join(','));
       }
-      if (job.studioPurpose === 'preview' || job.studioPurpose === 'cleanup-preview') args.push('-c:a', 'pcm_s16le', '-ar', '48000', '-ac', '2');
-      else args.push(...getAudioEncoderArgs(targetExt as AudioExportFormat, job.exportQuality!));
+      if (job.studioPurpose === 'preview' || job.studioPurpose === 'cleanup-preview') output.push('-c:a', 'pcm_s16le', '-ar', '48000', '-ac', '2');
+      else output.push(...getAudioEncoderArgs(targetExt as AudioExportFormat, job.exportQuality!));
+      plans = [{ method: 'processor', input: [], output }];
     } else {
-      args.push(...buildConversionArgs(job, probe));
+      plans = conversionPlans(job, probe);
+      // Looking for a graphics chip takes about a second once, so only do it when it can be used.
+      if (job.videoMode === 'fast' && usesH264(targetExt) && plans[0].method !== 'copy') plans = conversionPlans(job, probe, await videoChip.encoder());
     }
-
-    args.push(outputPath);
+    if (conversionJobs.get(jobId) !== job || shuttingDown) return;
 
     log.info("CONVERT", `Starting conversion job ${jobId} -> ${targetExt}`);
-    const child = spawnTool(ffmpegPath || "ffmpeg", args);
     // Audio jobs are short and use one core; only long video encodes should give way to other apps.
-    if (!job.studioPurpose && !AUDIO_TARGETS.includes(targetExt)) lowerPriority(child);
-    activeConversionProcesses.set(jobId, child);
-    // Long conversions are allowed as long as FFmpeg keeps reporting progress; a stuck process is stopped.
-    let stalled = false;
-    const watchdog = new StallWatchdog(() => CONVERSION_STALL_MS, () => {
-      stalled = true;
-      try { child.kill("SIGKILL"); } catch {}
-    }, 5000);
-
-    let stderrData = "";
-    await new Promise<void>((resolve) => {
-      let settled = false;
-      const finish = () => {
-        if (settled) return;
-        settled = true;
-        watchdog.stop();
-        resolve();
-      };
-
-      child.stderr!.on("data", (chunk) => {
-      watchdog.activity();
-      const line = chunk.toString();
-      stderrData = (stderrData + line).slice(-32_000);
-
-      const timeMatch = line.match(/time=(\d+):(\d+):(\d+\.?\d*)/);
-      const speedMatch = line.match(/speed=\s*([0-9.]+x)/);
-
-      let updated = false;
-
-      if (timeMatch && totalDuration > 0) {
-        const curHours = parseFloat(timeMatch[1]);
-        const curMins = parseFloat(timeMatch[2]);
-        const curSecs = parseFloat(timeMatch[3]);
-        const curTotal = curHours * 3600 + curMins * 60 + curSecs;
-        const pct = Math.min(99, Math.max(1, (curTotal / totalDuration) * 100));
-        job.progress = Math.round(pct * 10) / 10;
-        updated = true;
-
-        if (speedMatch) {
-          job.speed = speedMatch[1];
-          const speedNum = parseFloat(speedMatch[1]);
-          if (speedNum > 0) {
-            const remSecs = Math.max(0, Math.ceil((totalDuration - curTotal) / speedNum));
-            job.eta = `${String(Math.floor(remSecs / 60)).padStart(2, "0")}:${String(remSecs % 60).padStart(2, "0")}`;
-          }
-        }
-      } else if (timeMatch) {
-        job.progress = Math.min(95, job.progress + 2);
-        updated = true;
+    const background = !job.studioPurpose && !AUDIO_TARGETS.includes(targetExt);
+    for (const [index, plan] of plans.entries()) {
+      job.method = plan.method;
+      const result = await runConversionProcess(job, ["-y", "-nostdin", "-hide_banner", ...plan.input, "-protocol_whitelist", "file,pipe", "-i", job.inputPath, ...plan.output, outputPath], totalDuration, background);
+      if (conversionJobs.get(jobId) !== job) {
+        await fs.promises.rm(outputPath, { force: true }).catch(() => {});
+        return;
       }
-
-      if (updated) {
-        broadcastConvertUpdate(jobId);
-      }
-      });
-
-      child.on("close", (code) => {
-      activeConversionProcesses.delete(jobId);
-      try {
-        if (conversionJobs.get(jobId) !== job) {
-          try { if (fs.existsSync(outputPath)) fs.unlinkSync(outputPath); } catch {}
-          return;
-        }
-        if (code === 0 && fs.existsSync(outputPath)) {
-          const stats = fs.statSync(outputPath);
-          job.status = "completed";
-          job.progress = 100;
-          job.speed = "0x";
-          job.eta = "00:00";
-          job.outputFileSize = formatBytes(stats.size);
-          job.outputBytes = stats.size;
-          broadcastConvertUpdate(jobId, true);
-          log.info("CONVERT", `Conversion job ${jobId} completed successfully! Size: ${job.outputFileSize}`);
-        } else {
-          job.status = "failed";
-          job.error = stalled
-            ? 'Conversion stopped because FFmpeg made no progress for several minutes. Retry the file.'
-            : /matches no streams|does not contain any stream/i.test(stderrData)
-            ? 'This source does not contain a decodable audio track.'
-            : job.studioPurpose && !/no space left on device/i.test(stderrData) ? 'Audio processing failed. Check that the source has a supported audio track and try again.'
-            : conversionErrorMessage(stderrData, probe, targetExt);
-          void fs.promises.rm(outputPath, { force: true }).catch(() => {});
-          broadcastConvertUpdate(jobId, true);
-          log.error("CONVERT", `Conversion job ${jobId} failed with code ${code}: ${stderrData.trim().split(/\r?\n/).slice(-3).join(' | ')}`);
-        }
-      } catch (err: any) {
-        if (conversionJobs.get(jobId) === job) {
-          job.status = "failed";
-          job.error = err.message || "Failed to finalize conversion output.";
-          broadcastConvertUpdate(jobId, true);
-        }
-      } finally {
-        finish();
-      }
-      });
-
-      child.on("error", (err) => {
-      activeConversionProcesses.delete(jobId);
-      if (conversionJobs.get(jobId) === job) {
-        job.status = "failed";
-        job.error = 'FFmpeg could not be started on the server. Run "npm install" in the Pullio folder, then restart it.';
+      const size = result.code === 0 ? await fs.promises.stat(outputPath).then((stats) => stats.size, () => 0) : 0;
+      if (size > 0) {
+        job.status = "completed";
+        job.progress = 100;
+        job.speed = "0x";
+        job.eta = "00:00";
+        job.outputFileSize = formatBytes(size);
+        job.outputBytes = size;
         broadcastConvertUpdate(jobId, true);
-        log.error("CONVERT", `FFmpeg spawn error for job ${jobId}: ${err.message}`);
+        log.info("CONVERT", `Conversion job ${jobId} completed (${plan.method}). Size: ${job.outputFileSize}`);
+        return;
       }
-      finish();
-      });
-    });
+      await fs.promises.rm(outputPath, { force: true }).catch(() => {});
+      const reason = result.startError?.message || result.stderr.trim().split(/\r?\n/).slice(-3).join(' | ');
+      if (index < plans.length - 1 && !shuttingDown && !result.startError && !/no space left on device/i.test(result.stderr)) {
+        log.warn("CONVERT", `Conversion job ${jobId} did not work with "${plan.method}"; trying the next way. ${reason}`);
+        job.progress = 0; job.speed = "Starting..."; job.eta = "Calculating...";
+        broadcastConvertUpdate(jobId, true);
+        continue;
+      }
+      job.status = "failed";
+      job.error = result.startError
+        ? 'FFmpeg could not be started on the server. Run "npm install" in the Pullio folder, then restart it.'
+        : result.stalled
+        ? 'Conversion stopped because FFmpeg made no progress for several minutes. Retry the file.'
+        : /matches no streams|does not contain any stream/i.test(result.stderr)
+        ? 'This source does not contain a decodable audio track.'
+        : job.studioPurpose && !/no space left on device/i.test(result.stderr) ? 'Audio processing failed. Check that the source has a supported audio track and try again.'
+        : conversionErrorMessage(result.stderr, probe, targetExt);
+      broadcastConvertUpdate(jobId, true);
+      log.error("CONVERT", `Conversion job ${jobId} failed with code ${result.code}: ${reason}`);
+      return;
+    }
 
   } catch (err: any) {
     activeConversionProcesses.delete(jobId);
@@ -2440,6 +2421,9 @@ async function startServer() {
         if (item.videoResolution !== undefined && !allowedResolutions.has(item.videoResolution)) {
           return res.status(400).json({ error: "Unsupported video resolution." });
         }
+        if (item.videoMode !== undefined && item.videoMode !== 'fast' && item.videoMode !== 'small') {
+          return res.status(400).json({ error: "Unsupported video mode." });
+        }
 
         let fileInfo = uploadedFiles.get(uploadId);
 
@@ -2502,6 +2486,7 @@ async function startServer() {
           targetFormat,
           qualityPreset: item.qualityPreset || item.audioBitrate || "320k",
           videoResolution: item.videoResolution || "original",
+          videoMode: item.videoMode || "small",
           audioBitrate: allowedBitrates.has(item.audioBitrate)
             ? item.audioBitrate
             : allowedBitrates.has(item.qualityPreset) ? item.qualityPreset : "320k",

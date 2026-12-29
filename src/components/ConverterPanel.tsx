@@ -50,6 +50,12 @@ const VIDEO_RESOLUTIONS = [
   { value: '360p', label: '360p', hint: '640 × 360' },
 ];
 
+const VIDEO_MODES = [
+  { value: 'small', label: 'Smaller file', hint: 'Takes longer and uses the processor.' },
+  { value: 'fast', label: 'Fast', hint: 'Uses the graphics chip if there is one. The file can be larger.' },
+] as const;
+const hasVideoModes = (format: TargetMediaFormat) => ['mp4', 'mov', 'mkv'].includes(format);
+
 /** Uploads and conversion requests that are running. Kept outside the panel, so changing tabs does not lose them. */
 const runningUploads = new Map<string, XMLHttpRequest>();
 const startingItems = new Set<string>();
@@ -230,6 +236,7 @@ export default function ConverterPanel() {
               qualityPreset: options.qualityPreset,
               videoResolution: options.videoResolution,
               audioBitrate: options.audioBitrate,
+              ...(hasVideoModes(options.targetFormat) && options.videoMode ? { videoMode: options.videoMode } : {}),
             }],
           }),
         });
@@ -724,6 +731,32 @@ export default function ConverterPanel() {
                                   </button>
                                 );
                               })}
+                            </div>
+                          )}
+
+                          {hasVideoModes(item.options.targetFormat) && (
+                            <div className="basis-full flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                              <span className="text-[11px] font-bold uppercase text-neutral-400 tracking-wider">Encoding:</span>
+                              <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Video encoding">
+                                {VIDEO_MODES.map((mode) => {
+                                  const isSelected = (item.options.videoMode || 'small') === mode.value;
+                                  return (
+                                    <button
+                                      key={mode.value}
+                                      type="button"
+                                      aria-pressed={isSelected}
+                                      onClick={() => updateConversionItem(item.id, { options: { ...item.options, videoMode: mode.value } })}
+                                      className={cn(
+                                        "px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold transition-colors cursor-pointer border",
+                                        isSelected ? "accent-fill border-[var(--accent)]" : "bg-white/5 border-white/10 text-neutral-300 hover:text-white"
+                                      )}
+                                    >
+                                      {mode.label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                              <span className="text-xs text-neutral-400">{VIDEO_MODES.find((mode) => mode.value === (item.options.videoMode || 'small'))!.hint}</span>
                             </div>
                           )}
 

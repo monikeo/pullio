@@ -10,7 +10,7 @@ import ffmpeg from 'ffmpeg-static';
 import { WebSocket } from 'ws';
 import { AnalysisPool, isPlaylistUrl, parseFirstJson, platformArgs, summarizeMedia } from '../src/lib/analysis.server';
 import { getAudioEncoderArgs } from '../src/lib/audioEnhancement';
-import { buildConversionArgs, conversionErrorMessage, parseMediaProbe } from '../src/lib/conversion.server';
+import { VideoChip, buildConversionArgs, conversionErrorMessage, conversionPlans, parseMediaProbe, parseMediaTracks } from '../src/lib/conversion.server';
 import { CookieLeases } from '../src/lib/cookieLease.server';
 import { DownloadJournal } from '../src/lib/downloadJournal.server';
 import { describeEngineFailure } from '../src/lib/downloadWorker.server';
@@ -264,6 +264,61 @@ test('conversion settings give files that play everywhere', (t) => {
     assert.match(describe(output), /Audio:/, `${format} ${bitrate}`);
   }
   run(['-i', mono, ...getAudioEncoderArgs('ogg', '320k'), path.join(directory, 'studio.ogg')]);
+});
+
+test('videos that already fit are copied, and others use the graphics chip or the processor', (t) => {
+  const describeInput = (video: string, { container = 'mov,mp4,m4a,3gp,3g2,mj2', kbps = 3000, audio = 'aac (LC)', extra = '' } = {}) => ({ channels: 2, tracks: parseMediaTracks(
+    `Input #0, ${container}, from 'a, from b.mp4':\n  Duration: 00:01:00.00, start: 0.000000, bitrate: ${kbps} kb/s\n  Stream #0:0[0x1](und): Video: ${video} [SAR 1:1 DAR 16:9], 2900 kb/s, 29.97 fps, 30 tbr\n${extra}  Stream #0:1[0x2](und): Audio: ${audio} (mp4a / 0x6134706D), 48000 Hz, stereo, fltp\n  Stream #0:2: Video: mjpeg, yuvj420p(pc), 600x600 (attached pic)\n`) });
+  const web = 'h264 (High) (avc1 / 0x31637661), yuv420p(tv, bt709, progressive), 1920x1080';
+  assert.deepEqual(describeInput(web).tracks, { container: 'mov,mp4,m4a,3gp,3g2,mj2', kbps: 3000, audioCodecs: ['aac'], video: { codec: 'h264', width: 1920, height: 1080, fps: 29.97, plain: true } });
+  const ways = (probe: ReturnType<typeof describeInput>, job: { targetFormat?: string; videoResolution?: string; videoMode?: 'fast' | 'small' } = {}, chip: string | null = null) => conversionPlans({ targetFormat: 'mkv', videoResolution: 'original', ...job }, probe, chip).map((plan) => plan.method).join(' ');
+
+  assert.equal(ways(describeInput(web)), 'copy processor');
+  assert.equal(ways(describeInput(web, { kbps: 16_000 })), 'processor', 'a large recording still becomes smaller');
+  assert.equal(ways(describeInput(web, { kbps: 16_000 }), { videoMode: 'fast' }), 'copy processor');
+  assert.equal(ways(describeInput(web), { videoResolution: '720p' }), 'processor');
+  assert.equal(ways(describeInput(web), { videoResolution: '1080p' }), 'copy processor');
+  assert.equal(ways(describeInput(web), { targetFormat: 'avi' }), 'processor');
+  assert.equal(ways(describeInput(web, { container: 'avi' })), 'processor');
+  assert.equal(ways(describeInput(web, { extra: '      displaymatrix: rotation of -90.00 degrees\n' })), 'processor', 'rotated phone videos are turned upright');
+  for (const video of ['hevc (Main) (hvc1 / 0x31637668), yuv420p(tv), 1920x1080', 'h264 (High 10), yuv420p10le(progressive), 1920x1080', 'h264 (High), yuv420p(tv, top first), 1920x1080']) assert.equal(ways(describeInput(video)), 'processor', video);
+  assert.equal(ways(describeInput('vp9 (Profile 0), yuv420p(tv), 1920x1080', { container: 'matroska,webm', audio: 'opus' }), { targetFormat: 'webm' }), 'copy processor');
+  const [mixed] = conversionPlans({ targetFormat: 'mp4' }, describeInput(web, { audio: 'opus' }));
+  assert.deepEqual(mixed.output, ['-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart'], 'only the sound is encoded');
+  assert.deepEqual(conversionPlans({ targetFormat: 'mp3' }, describeInput(web)).map((plan) => plan.output), [buildConversionArgs({ targetFormat: 'mp3' }, { channels: 2 })]);
+
+  const hevc = describeInput('hevc (Main) (hvc1 / 0x31637668), yuv420p(tv), 1920x1080');
+  assert.equal(ways(hevc, { videoMode: 'fast' }, 'h264_qsv'), 'chip chip processor');
+  assert.equal(ways(hevc, { videoMode: 'fast', videoResolution: '720p' }, 'h264_qsv'), 'chip processor');
+  assert.equal(ways(hevc, { videoMode: 'fast' }, 'h264_nvenc'), 'chip processor');
+  assert.equal(ways(hevc, { videoMode: 'fast' }), 'processor');
+  assert.equal(ways(hevc, { videoMode: 'small' }, 'h264_qsv'), 'processor');
+  assert.deepEqual(conversionPlans({ targetFormat: 'mp4' }, hevc)[0].output, buildConversionArgs({ targetFormat: 'mp4' }, hevc), 'the usual settings stay the default');
+
+  // A real copy keeps every frame and both tracks.
+  const directory = temporary('copy'); t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const read = (args: string[]) => { try { execFileSync(ffmpeg!, ['-y', '-nostdin', '-hide_banner', ...args], { stdio: 'pipe', windowsHide: true }); return ''; } catch (error: any) { return String(error.stderr); } };
+  const source = path.join(directory, 'source.mp4'); const output = path.join(directory, 'copy.mkv');
+  read(['-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=25:d=1', '-f', 'lavfi', '-i', 'sine=d=1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', source]);
+  const probe = { channels: 1, tracks: parseMediaTracks(read(['-i', source])) };
+  const [copy] = conversionPlans({ targetFormat: 'mkv', videoMode: 'fast' }, probe); assert.equal(copy.method, 'copy');
+  assert.equal(read([...copy.input, '-i', source, ...copy.output, output]), '');
+  const frames = (file: string) => execFileSync(ffmpeg!, ['-v', 'error', '-i', file, '-map', '0:v', '-f', 'framemd5', '-'], { encoding: 'utf8', windowsHide: true }).split('\n').filter((line) => line.startsWith('0,')).map((line) => line.split(',').pop());
+  assert.equal(frames(output).length, 25); assert.deepEqual(frames(output), frames(source));
+  assert.match(read(['-i', output]), /Audio: aac/);
+});
+
+test('the graphics chip is found by a real test encode, once', async () => {
+  let now = 0; const tried: string[] = []; let working = 'h264_nvenc';
+  const chip = new VideoChip(async (args) => { const encoder = args[args.indexOf('-c:v') + 1]; tried.push(encoder); if (encoder === 'h264_qsv') throw new Error('no such device'); return encoder === working; }, () => now);
+  assert.deepEqual(await Promise.all([chip.encoder(), chip.encoder()]), ['h264_nvenc', 'h264_nvenc']);
+  assert.deepEqual(tried, ['h264_qsv', 'h264_nvenc']);
+  now = 1e9; await chip.encoder(); assert.equal(tried.length, 2, 'a found chip is not tested again');
+
+  working = 'none'; tried.length = 0; now = 0;
+  const without = new VideoChip(async (args) => { tried.push(args[args.indexOf('-c:v') + 1]); return tried.length > 3 && working === 'h264_amf'; }, () => now);
+  assert.equal(await without.encoder(), null); assert.equal(await without.encoder(), null); assert.equal(tried.length, 3);
+  now = 11 * 60_000; working = 'h264_amf'; assert.equal(await without.encoder(), 'h264_qsv', 'a busy computer gets another chance');
 });
 
 test('finished downloads can be zipped and edited when the storage folder has a second spelling', { timeout: 90_000 }, async (t) => {
