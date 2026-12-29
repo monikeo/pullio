@@ -14,7 +14,7 @@ const SONG = 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3';
 /** As when a link is clicked in a browser. */
 const openLink = (link: string) => execFileSync('cmd.exe', ['/c', 'start', '', link], { timeout: 20_000 });
 
-await check('Installs without administrator rights', async () => {
+await check('Installs for the current user', async () => {
   const seconds = install(); if (!fs.existsSync(exe)) throw new Error('Pullio.exe is missing');
   if (!registry('HKCU\\Software\\Classes\\pullio\\shell\\open\\command').includes(exe)) throw new Error('pullio:// links are not registered');
   if (!fs.existsSync(path.join(program, 'core', 'THIRD-PARTY-NOTICES.txt'))) throw new Error('the licenses are missing');
