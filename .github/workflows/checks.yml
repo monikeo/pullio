@@ -1,0 +1,65 @@
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A newer push replaces the checks still running for the same pull request.
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  code:
+    name: Code (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows, os: windows-latest }
+          - { name: Linux, os: ubuntu-latest }
+          - { name: macOS, os: macos-latest }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: npm run lint
+      - run: npm run test:audio
+      - run: npm run test:server
+        if: ${{ !cancelled() }}
+
+  browsers:
+    name: ${{ matrix.browser }} (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # "phone" is WebKit with an iPhone screen. WebKit runs on macOS, where it is closest to Safari.
+        include:
+          - { browser: chromium, name: Windows, os: windows-latest, install: chromium }
+          - { browser: chromium, name: Linux, os: ubuntu-latest, install: chromium }
+          - { browser: chromium, name: macOS, os: macos-latest, install: chromium }
+          - { browser: firefox, name: Linux, os: ubuntu-latest, install: firefox }
+          - { browser: webkit, name: macOS, os: macos-latest, install: webkit }
+          - { browser: phone, name: macOS, os: macos-latest, install: webkit }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: npx playwright install --with-deps ${{ matrix.install }}
+      - run: npx playwright test --project=${{ matrix.browser }} --workers=2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ failure() }}
+        with:
+          name: traces-${{ matrix.browser }}-${{ matrix.name }}
+          path: test-results/
+          retention-days: 7
