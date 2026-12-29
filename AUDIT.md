@@ -12,7 +12,7 @@ Run on 28–29 December 2026 on Windows 11 with Node 22.18, on branch `audit/ful
 | :--- | :--- | :--- |
 | `npm run lint` | PASS | PASS |
 | `npm run test:audio` | 11 of 11 | 11 of 11 |
-| `npm run test:server` | 14 of 14 | 34 of 34 (20 new) |
+| `npm run test:server` | 14 of 14 | 35 of 35 (21 new) |
 | `npm run test:e2e` (new) | did not exist | 28 of 28 in Chromium |
 | `npm run build` | PASS | PASS |
 | `npm audit` | 15 problems (3 critical, 7 high) | 0 |
@@ -44,6 +44,7 @@ Run on 28–29 December 2026 on Windows 11 with Node 22.18, on branch `audit/ful
 | :--- | :--- | :--- |
 | Progress, pause, resume, retry, reorder, cancel | PASS | Browser and API tests, 30 MB real file |
 | Duplicate detection, ZIP export, clear finished | PASS | Browser and API tests |
+| ZIP export and Enhance audio when the storage folder has a second spelling | FIXED | This audit broke it, and GitHub's Windows machine found it after the merge: with a short folder name (`RUNNER~1`) or other capital letters, Pullio refused its own finished downloads |
 | Recovery after a server crash, automatic reconnect | PASS | Browser test that kills the server mid-download |
 | Downloads started in another window | FIXED | They did not appear until the page was reloaded |
 | Engine dies without a reason | FIXED | A raw FFmpeg log line was shown as the error |

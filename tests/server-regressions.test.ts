@@ -266,6 +266,36 @@ test('conversion settings give files that play everywhere', (t) => {
   run(['-i', mono, ...getAudioEncoderArgs('ogg', '320k'), path.join(directory, 'studio.ogg')]);
 });
 
+test('finished downloads can be zipped and edited when the storage folder has a second spelling', { timeout: 90_000 }, async (t) => {
+  // For example a linked folder, or on Windows other capital letters or a short name such as RUNNER~1.
+  const real = temporary('storage'); const link = `${real}-link`; fs.symlinkSync(real, link, 'junction');
+  const children: ReturnType<typeof spawn>[] = [];
+  t.after(async () => {
+    await Promise.all(children.map((child) => child.exitCode === null && new Promise<void>((resolve) => { child.once('exit', () => resolve()); child.kill(); })));
+    fs.unlinkSync(link); fs.rmSync(real, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  });
+  const spellings = [path.join(link, 'one'), ...(process.platform === 'win32' ? [path.join(real, 'two').toUpperCase()] : [])];
+  await Promise.all(spellings.map(async (storage) => {
+    fs.mkdirSync(storage.replace(/one$|TWO$/, (name) => name.toLowerCase()), { recursive: true });
+    const port = await new Promise<number>((resolve) => { const probe = net.createServer(); probe.listen(0, '127.0.0.1', () => { const { port: free } = probe.address() as net.AddressInfo; probe.close(() => resolve(free)); }); });
+    const child = spawn(process.execPath, ['--import', 'tsx', 'server.ts'], { stdio: 'ignore', windowsHide: true, env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', NODE_ENV: 'test', PULLIO_ENABLE_DEMOS: '1', PULLIO_STORAGE_DIR: storage, PULLIO_COOKIES_FILE: path.join(storage, 'cookies.txt') } });
+    children.push(child);
+    const base = `http://127.0.0.1:${port}`;
+    const post = async (route: string, body: unknown) => { const response = await fetch(base + route, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); return { status: response.status, data: await response.json() as any }; };
+    const until = async (check: () => Promise<boolean>) => { for (let index = 0; index < 400; index++) { if (await check().catch(() => false)) return; await sleep(100); } assert.fail(`timed out with storage in ${storage}`); };
+    await until(async () => (await fetch(`${base}/api/health`)).ok);
+
+    const { data: { jobId } } = await post('/api/queue', { url: 'https://demo.pullio.invalid/video', itag: 'best', type: 'video', title: 'Demo' });
+    await until(async () => ['completed', 'failed'].includes((await (await fetch(`${base}/api/jobs/${jobId}`)).json()).status));
+    const archive = await post('/api/downloads/archive', { jobIds: [jobId] });
+    assert.equal(archive.data.error, undefined, storage);
+    const zip = Buffer.from(await (await fetch(new URL(archive.data.downloadUrl, base))).arrayBuffer());
+    assert.equal(zip.subarray(0, 2).toString(), 'PK');
+    const studio = await post('/api/audio/prepare', { source: { kind: 'download', id: jobId } });
+    assert.equal(studio.data.error, undefined, storage);
+  }));
+});
+
 test('server survives bad WebSocket frames, answers unknown API routes, and keeps file names', { timeout: 90_000 }, async (t) => {
   const storage = temporary('regression');
   const port = await new Promise<number>((resolve) => { const probe = net.createServer(); probe.listen(0, '127.0.0.1', () => { const { port: free } = probe.address() as net.AddressInfo; probe.close(() => resolve(free)); }); });
