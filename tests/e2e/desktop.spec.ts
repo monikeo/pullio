@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type { Page } from '@playwright/test';
 import { FakeShell } from '../fakeShell';
 import { DEMO, expect, linkField, openTab, test as base, transferCard } from './fixtures';
@@ -83,6 +84,54 @@ test('links from other programs and saved files are announced', async ({ win }) 
   await expect(linkField(win)).toHaveValue(DEMO.audio); await expect(win.getByRole('button', { name: 'Start Download' })).toBeVisible();
   await win.evaluate(() => window.dispatchEvent(new CustomEvent('pullio-saved', { detail: { name: 'Pullio.zip', ok: true } })));
   await expect(win.getByText('Saved Pullio.zip to your download folder')).toBeVisible();
+});
+
+/** The small window next to the clock, with a page that was sent to it. */
+const openOffer = async (page: Page, shell: FakeShell, link = DEMO.video) => {
+  shell.messages.length = 0; shell.send({ type: 'offer', link }); await expect.poll(() => shell.messages.map((message) => message.type)).toEqual(['offer']); shell.messages.length = 0;
+  await page.setViewportSize({ width: 360, height: 176 }); await page.goto(`${shell.url}/desktop/start?key=${shell.secret}&offer=1`);
+};
+const fits = (page: Page) => page.evaluate(() => [document.documentElement.scrollWidth - innerWidth, document.documentElement.scrollHeight - innerHeight].every((extra) => extra <= 0));
+
+test('the small window downloads a link with the keyboard, and then goes away', async ({ win, shell, folder }) => {
+  await openOffer(win, shell);
+  const offer = win.getByRole('dialog', { name: 'Page on demo.pullio.invalid' }); await expect(offer).toContainText('demo.pullio.invalid/video'); expect(await fits(win)).toBe(true);
+  for (const button of await win.getByRole('button').all()) expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  expect(shell.messages).toEqual([]);
+  await offer.getByRole('button', { name: 'Video' }).press('Enter');
+  await expect(win.getByRole('dialog', { name: 'Added to your downloads' })).toBeVisible(); await expect(offer.getByRole('button', { name: 'Video' })).toHaveCount(0);
+  await expect.poll(() => shell.messages.map((message) => message.type).filter((type) => type !== 'notify'), { timeout: 10_000 }).toEqual(['transfers', 'offer-close']);
+  await expect.poll(() => fs.existsSync(folder) && fs.readdirSync(folder).length, { timeout: 45_000 }).toBe(1);
+  await expect.poll(() => shell.messages.some((message) => message.type === 'notify')).toBe(true);
+});
+
+test('the small window explains problems, and closes by itself when nobody uses it', async ({ win, shell }) => {
+  await win.addInitScript(() => { document.hasFocus = () => false; }); await win.clock.install();
+  await openOffer(win, shell); await win.route('**/api/queue/direct', (route) => route.fulfill({ status: 429, json: { error: 'The queue is full. Clear finished downloads before adding more.' } }));
+  await win.getByRole('button', { name: 'Audio' }).press('Enter'); await expect(win.getByRole('status')).toContainText('The queue is full'); await expect(win.getByRole('button', { name: 'Open in Pullio' })).toBeEnabled(); expect(await fits(win)).toBe(true);
+  await win.clock.runFor(8000); expect(shell.messages).toEqual([]); await win.clock.runFor(6000); await expect.poll(() => shell.messages.map((message) => message.type)).toEqual(['offer-close']);
+
+  await openOffer(win, shell, `${DEMO.video}?again`); await win.getByRole('button', { name: 'Open in Pullio' }).click(); await expect.poll(() => shell.messages.map((message) => message.type)).toEqual(['open', 'offer-close']);
+  await openOffer(win, shell, `${DEMO.video}?${'long'.repeat(200)}`); expect(await fits(win)).toBe(true); await win.keyboard.press('Escape'); await expect.poll(() => shell.messages.map((message) => message.type)).toEqual(['offer-close']);
+  await openOffer(win, shell, 'https://www.youtube.com/'); await expect(win.getByRole('dialog', { name: 'No video on this page' })).toContainText('Open the page of one video first'); await expect(win.getByRole('button')).toHaveCount(1);
+});
+
+test('Smart copy is off at first, and the open page shows what the small window added', async ({ win, shell }) => {
+  await openTab(win, 'Settings'); const card = win.getByRole('region', { name: 'Windows app' }); const box = card.getByLabel('Smart copy');
+  await expect(box).toBeEnabled(); await expect(box).not.toBeChecked(); await box.check(); await expect.poll(() => shell.messages.find((message) => message.type === 'settings')?.smartCopy).toBe(true);
+  await card.getByRole('button', { name: 'Set it up' }).click(); await expect(card.getByRole('status').filter({ hasText: 'open in your browser' })).toBeVisible(); expect(shell.messages.some((message) => message.type === 'open-bookmark')).toBe(true);
+  await openTab(win, 'Transfers'); await expect(win.locator('.transfer-card')).toHaveCount(0);
+  await shell.open(); const added = await shell.request('/api/queue/direct', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: DEMO.video, type: 'video', background: true, filenameTemplate: '{title}' }) }); expect(added.status).toBe(200);
+  await win.evaluate(() => window.dispatchEvent(new CustomEvent('pullio-transfers')));
+  await expect(win.locator('.transfer-card')).toHaveCount(1); await expect(win.getByRole('button', { name: /^Show .* in its folder$/ })).toBeVisible({ timeout: 45_000 });
+});
+
+test('the page with the browser button explains itself on every size', async ({ page }) => {
+  await page.goto(pathToFileURL(path.resolve('src-tauri/bookmark.html')).href);
+  const button = page.getByRole('link', { name: 'Download with Pullio' }); await button.click(); await expect(page.getByRole('status')).toContainText('drag it up'); expect(page.url()).toContain('bookmark.html');
+  await page.getByText('Dragging does not work?').click(); await expect(page.getByText(/^javascript:void/)).toHaveText((await button.getAttribute('href'))!);
+  await page.getByRole('button', { name: 'Copy the text' }).click(); await expect(page.getByRole('button', { name: /Copied|Selected/ })).toBeVisible();
+  for (const width of [320, 768, 1440]) { await page.setViewportSize({ width, height: 700 }); expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0); }
 });
 
 test('the app settings fit a small window', async ({ win }) => {

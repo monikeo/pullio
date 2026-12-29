@@ -51,7 +51,7 @@ function UpdateRow({ first }: { first: UpdateStatus }) {
 /** Desktop app only: where files go, and how the app behaves in Windows. */
 export default function DesktopSettingsCard() {
   const [settings, setSettings] = useState<DesktopSettings | null>(null);
-  const [busy, setBusy] = useState<'folder' | 'keepRunning' | 'autostart' | 'autoUpdate' | null>(null);
+  const [busy, setBusy] = useState<'folder' | 'keepRunning' | 'autostart' | 'autoUpdate' | 'smartCopy' | 'bookmark' | null>(null);
   const [message, setMessage] = useState<{ text: string; isError?: boolean } | null>(null);
 
   useEffect(() => {
@@ -73,7 +73,9 @@ export default function DesktopSettingsCard() {
     return changed ? 'New files go to this folder. Earlier files stay where they are.' : null;
   });
 
-  const toggle = (name: 'keepRunning' | 'autostart' | 'autoUpdate', enabled: boolean) => run(name, async () => {
+  const setUpBookmark = () => run('bookmark', async () => { await desktopRequest('/bookmark', {}); return 'The steps are open in your browser.'; });
+
+  const toggle = (name: 'keepRunning' | 'autostart' | 'autoUpdate' | 'smartCopy', enabled: boolean) => run(name, async () => {
     const show = (checked: boolean) => setSettings((value) => value && { ...value, [name]: checked });
     show(enabled);
     try { await desktopRequest('/settings', { [name]: enabled }); } catch (error) { show(!enabled); throw error; }
@@ -101,7 +103,16 @@ export default function DesktopSettingsCard() {
         </div>
       </div>
 
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h4 className="text-xs font-bold text-white">Browser button</h4>
+          <p className="text-[11px] text-gray-400 mt-0.5 leading-snug">Add Pullio to your bookmarks bar, and send it the page you are on with one click</p>
+        </div>
+        <button type="button" disabled={!settings || busy !== null} onClick={() => void setUpBookmark()} className={`${BUTTON} shrink-0 bg-white/5 hover:bg-white/10 border border-white/10 text-neutral-200`}>Set it up</button>
+      </div>
+
       {([
+        ['smartCopy', 'Smart copy', 'Copy a video link in any browser, and a small window offers the download. Pullio looks the link up only when you click.'],
         ['keepRunning', 'Keep running when the window is closed', 'Downloads continue, and Pullio stays next to the clock. Quit it from that icon.'],
         ['autostart', 'Start with Windows', 'Pullio starts in the background when you sign in'],
         ['autoUpdate', 'Update automatically', 'New versions are checked and installed when you quit Pullio or do not use it'],

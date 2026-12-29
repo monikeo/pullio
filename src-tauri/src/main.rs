@@ -3,6 +3,8 @@
 // No console next to the window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod clipboard;
+mod offer;
 mod server;
 mod system;
 
@@ -45,6 +47,12 @@ struct State {
     tray_notice: bool,
     /// A link from another program that the page has not received yet.
     link: Option<String>,
+    /// A page sent with the button in the browser, before the server was ready.
+    sent_page: Option<String>,
+    /// The small window should be on the screen.
+    offering: bool,
+    /// Smart copy is on.
+    watcher: Option<clipboard::Watcher>,
     page_ready: bool,
     /// Changes whenever the window opens or closes, so an old clean-up knows that it is outdated.
     turn: u64,
@@ -75,10 +83,9 @@ fn main() {
                 lock(app).update = None;
                 quit(app);
             } else {
-                open_window(app, link_in(&args));
+                follow(app, &args);
             }
         }))
-
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .manage(Shell::default())
@@ -95,14 +102,20 @@ fn main() {
                 let app = app.clone();
                 thread::spawn(move || server::fail(&app));
             } else if !args.iter().any(|arg| arg == "--hidden") {
-                open_window(&app, link_in(&args));
+                follow(&app, &args);
             }
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                close_window(window.app_handle());
+            let app = window.app_handle();
+            match event {
+                WindowEvent::CloseRequested { api, .. } if window.label() == WINDOW => {
+                    api.prevent_close();
+                    close_window(app);
+                }
+                // Whoever goes to Pullio itself does not need the small window any more.
+                WindowEvent::Focused(true) if window.label() == WINDOW && lock(app).offering => offer::set(app, false),
+                _ => {}
             }
         })
         .build(tauri::generate_context!())
@@ -115,6 +128,15 @@ fn main() {
                 }
             }
         });
+}
+
+/// Does what a start of Pullio asks for: open a link, offer one, or only show the window.
+fn follow(app: &AppHandle, args: &[String]) {
+    match link_in(args) {
+        Some(Link::Offer(link)) => offer::request(app, link),
+        Some(Link::Open(link)) => open_window(app, Some(link)),
+        None => open_window(app, None),
+    }
 }
 
 // ── The window ───────────────────────────────────────────────────────────────
@@ -205,12 +227,18 @@ fn make_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
 /// The page to open first. It carries the key, and a waiting link if there is one.
 fn start_address(app: &AppHandle) -> Option<Url> {
     let mut state = lock(app);
-    let mut url = Url::parse(state.address.as_ref()?).ok()?;
-    url.set_path("/desktop/start");
-    url.query_pairs_mut().append_pair("key", &state.secret);
+    let mut url = session_address(&state)?;
     if let Some(link) = state.link.take() {
         url.query_pairs_mut().append_pair("url", &link);
     }
+    Some(url)
+}
+
+/// Opens a session for a window of Pullio.
+fn session_address(state: &State) -> Option<Url> {
+    let mut url = Url::parse(state.address.as_ref()?).ok()?;
+    url.set_path("/desktop/start");
+    url.query_pairs_mut().append_pair("key", &state.secret);
     Some(url)
 }
 
@@ -330,12 +358,25 @@ fn open_folder(app: &AppHandle) {
 
 // ── Starting and quitting ────────────────────────────────────────────────────
 
-/// The media link in `pullio://open?url=https%3A%2F%2F…`. Pullio only looks it up; a download needs a click.
-fn link_in(args: &[String]) -> Option<String> {
-    let link = args.iter().skip(1).find(|arg| arg.starts_with("pullio:"))?;
-    let (_, media) = Url::parse(link).ok()?.query_pairs().find(|(name, _)| name == "url").map(|(name, url)| (name.into_owned(), url.into_owned()))?;
-    let parsed = Url::parse(&media).ok()?;
-    (matches!(parsed.scheme(), "http" | "https") && media.len() <= 4096).then_some(media)
+/// A media link from another program. Either way, a download needs a click.
+enum Link {
+    /// `pullio://open?url=https%3A%2F%2F…` looks it up in Pullio's own window.
+    Open(String),
+    /// `pullio://offer?url=…` shows it in the small window. The button in the browser uses this.
+    Offer(String),
+}
+
+fn link_in(args: &[String]) -> Option<Link> {
+    let link = Url::parse(args.iter().skip(1).find(|arg| arg.starts_with("pullio:"))?).ok()?;
+    let media = link.query_pairs().find(|(name, _)| name == "url")?.1.into_owned();
+    if !is_web_link(&media) {
+        return None;
+    }
+    Some(if link.host_str() == Some("offer") { Link::Offer(media) } else { Link::Open(media) })
+}
+
+fn is_web_link(link: &str) -> bool {
+    link.len() <= 4096 && Url::parse(link).is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
 }
 
 fn make_tray(app: &AppHandle) -> tauri::Result<()> {
@@ -406,6 +447,7 @@ fn quit(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(WINDOW) {
         let _ = window.hide();
     }
+    offer::set(app, false);
     server::send(app, &json!({ "type": "stop", "update": update }));
     let app = app.clone();
     thread::spawn(move || {

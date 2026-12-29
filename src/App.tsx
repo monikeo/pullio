@@ -456,9 +456,12 @@ export default function App() {
       const { name, ok } = (event as CustomEvent<{ name: string; ok: boolean }>).detail;
       showToast(ok ? `Saved ${name} to your download folder` : `${name} could not be saved. Check your download folder in Settings.`);
     };
+    // The small window next to the clock can add downloads as well.
+    const handleDesktopTransfers = () => void useAppStore.getState().recoverDownloads();
     if (desktop) {
       window.addEventListener('pullio-link', handleDesktopLink);
       window.addEventListener('pullio-saved', handleDesktopSaved);
+      window.addEventListener('pullio-transfers', handleDesktopTransfers);
     }
 
     // 5. Handle PWA Share Target & Query Parameters
@@ -502,6 +505,7 @@ export default function App() {
       navigator.serviceWorker?.removeEventListener('message', handleWorkerMessage);
       window.removeEventListener('pullio-link', handleDesktopLink);
       window.removeEventListener('pullio-saved', handleDesktopSaved);
+      window.removeEventListener('pullio-transfers', handleDesktopTransfers);
       window.removeEventListener('unhandledrejection', handleUnhandledRejection);
       window.removeEventListener('keydown', handleGlobalKeyDown);
     };

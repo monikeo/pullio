@@ -3,6 +3,7 @@
 use auto_launch::{AutoLaunch, WindowsEnableMode};
 use std::{
     error::Error,
+    ffi::c_void,
     fs, io,
     os::windows::io::AsRawHandle,
     path::Path,
@@ -21,6 +22,7 @@ use windows_sys::Win32::{
         SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
         JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     },
+    UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE},
 };
 
 /// Turns starting with Windows on or off, or only looks, and returns how it is now. It is only ever set
@@ -34,6 +36,12 @@ pub fn autostart(enable: Option<bool>) -> Result<bool, Box<dyn Error>> {
         None => {}
     }
     Ok(entry.is_enabled()?)
+}
+
+/// Shows a window, while the program in front keeps the keyboard.
+pub fn show_quietly(window: *mut c_void) {
+    // SAFETY: Windows checks the handle itself. For a window that is gone, nothing happens.
+    unsafe { ShowWindow(window, SW_SHOWNOACTIVATE) };
 }
 
 /// 32 random bytes from Windows.

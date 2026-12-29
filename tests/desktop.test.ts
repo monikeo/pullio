@@ -124,10 +124,11 @@ test('settings, folders and notifications go through the app, and survive a rest
   const directory = temporary(t, 'settings'); const shell = new FakeShell(directory); t.after(() => shell.dispose()); await shell.start(); await shell.open();
   const post = (address: string, body: unknown = {}) => shell.request(`/api/desktop${address}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const read = async () => (await shell.request('/api/desktop')).json();
-  assert.deepEqual(await read(), { version: JSON.parse(fs.readFileSync('package.json', 'utf8')).version, folder: path.join(directory, 'Downloads', 'Pullio'), keepRunning: true, autoUpdate: true, autostart: false, update: { version: JSON.parse(fs.readFileSync('package.json', 'utf8')).version, phase: 'off' } });
+  assert.deepEqual(await read(), { version: JSON.parse(fs.readFileSync('package.json', 'utf8')).version, folder: path.join(directory, 'Downloads', 'Pullio'), keepRunning: true, autoUpdate: true, smartCopy: false, autostart: false, update: { version: JSON.parse(fs.readFileSync('package.json', 'utf8')).version, phase: 'off' } });
 
-  assert.equal((await post('/settings', { keepRunning: false, autostart: true, autoUpdate: false })).status, 200); assert.equal(shell.autostart, true);
-  assert.equal((await post('/settings', { keepRunning: 'yes' })).status, 400);
+  assert.equal((await post('/settings', { keepRunning: false, autostart: true, autoUpdate: false, smartCopy: true })).status, 200); assert.equal(shell.autostart, true);
+  assert.equal(shell.ready.smartCopy, false, 'copied text is never read before someone asks for it'); assert.equal(shell.messages.filter((message) => message.type === 'settings').at(-1).smartCopy, true);
+  assert.equal((await post('/settings', { keepRunning: 'yes' })).status, 400); assert.equal((await post('/settings', { smartCopy: 1 })).status, 400);
   shell.refuseAutostart = true; const refused = await post('/settings', { autostart: false }); assert.equal(refused.status, 502); assert.match((await refused.json()).error, /Windows did not change/);
 
   assert.deepEqual(await (await post('/folder')).json(), { folder: path.join(directory, 'Downloads', 'Pullio'), changed: false }, 'closing the dialog changes nothing');
@@ -148,12 +149,56 @@ test('settings, folders and notifications go through the app, and survive a rest
   shell.send({ type: 'tray-notice-shown' });
 
   await shell.stop(); await shell.start(); await shell.open();
-  assert.deepEqual({ ...await read(), version: '', update: null }, { version: '', folder: chosen, keepRunning: false, autoUpdate: false, autostart: true, update: null });
-  assert.deepEqual([shell.ready.keepRunning, shell.ready.trayNotice, shell.ready.folder], [false, false, chosen]);
+  assert.deepEqual({ ...await read(), version: '', update: null }, { version: '', folder: chosen, keepRunning: false, autoUpdate: false, smartCopy: true, autostart: true, update: null });
+  assert.deepEqual([shell.ready.keepRunning, shell.ready.trayNotice, shell.ready.folder, shell.ready.smartCopy], [false, false, chosen, true]);
   const script = await (await shell.request('/desktop/state.js')).text(); const stored: Record<string, string> = {};
   const storage = { getItem: () => null, clear() {}, setItem: (name: string, value: string) => { stored[name] = value; } }; const window: Record<string, unknown> = {};
   new Function('window', 'localStorage', 'sessionStorage', script)(window, storage, { ...storage, setItem() {} });
   assert.deepEqual(stored, state); assert.ok(window.__PULLIO_DESKTOP__);
+});
+
+test('a copied video link is offered, and nothing happens before a click', { timeout: 90_000 }, async (t) => {
+  const shell = new FakeShell(temporary(t, 'offer')); t.after(() => shell.dispose()); await shell.start(); await shell.open();
+  const post = (address: string, body: unknown = {}) => shell.request(`/api/desktop${address}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const offers = () => shell.messages.filter((message) => message.type === 'offer'); const read = async () => (await shell.request('/api/desktop/offer')).json();
+  // The settings request is answered after everything sent before it.
+  const copy = async (text: unknown) => { shell.send({ type: 'copied', text }); await new Promise((resolve) => setTimeout(resolve, 100)); await post('/settings'); };
+  const link = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
+
+  await copy(link); assert.equal(offers().length, 0, 'off until someone turns it on'); assert.equal((await shell.request('/api/desktop/offer')).status, 404);
+  await post('/settings', { smartCopy: true });
+  await copy('correct horse battery staple'); await copy('https://www.youtube.com/@channel'); await copy({ a: 1 }); assert.equal(offers().length, 0);
+  await copy(link); await copy(link); assert.equal(offers().length, 1, 'the same link twice in a moment is one offer');
+
+  const start = await fetch(`${shell.url}/desktop/start?key=${shell.secret}&offer=1`, { redirect: 'manual' }); assert.equal(start.headers.get('location'), '/desktop/offer');
+  for (const address of ['/desktop/offer', '/desktop/offer.js', '/desktop/offer.css', '/api/desktop/offer']) {
+    assert.equal((await fetch(shell.url + address)).status, 403, `${address} without the window's session`); assert.equal((await shell.request(address)).status, 200, address);
+  }
+  new Function(await (await shell.request('/desktop/offer.js')).text());
+
+  const first = await read(); assert.equal(first.label, 'YouTube video'); assert.equal(first.url, link);
+  assert.deepEqual(first.downloads.video, { url: link, type: 'video', quality: 'best', filenameQuality: 'best', filenameTemplate: '{title} - {platform}', embedMetadata: true, maxConcurrentDownloads: 2, background: true });
+  assert.equal(first.downloads.audio.quality, 'audio-320');
+  const preferences = async (value: object) => shell.request('/api/desktop/state', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mediagrabber_prefs: JSON.stringify(value) }) });
+  await preferences({ defaultFormat: '720p', filenameTemplate: '{title}', embedMetadata: false, maxConcurrentDownloads: 3 });
+  const { video, audio } = (await read()).downloads; assert.deepEqual([video.quality, video.filenameTemplate, video.embedMetadata, video.maxConcurrentDownloads, audio.quality], ['720p', '{title}', false, 3, 'audio-320']);
+  await preferences({ defaultFormat: 'audio-128' }); const other = (await read()).downloads; assert.deepEqual([other.video.quality, other.audio.quality], ['best', 'audio-128']);
+
+  await copy('https://www.youtube.com/playlist?list=PLabc'); const list = await read(); assert.deepEqual(list.downloads, {}); assert.notEqual(list.id, first.id);
+  shell.messages.length = 0;
+  assert.equal((await post('/offer', { id: first.id, action: 'close' })).status, 204); assert.equal((await read()).id, list.id, 'an older window cannot close a newer offer');
+  assert.equal((await post('/offer', { id: list.id, action: 'format' })).status, 400);
+  await post('/offer', { id: list.id, action: 'open' }); await until(() => shell.messages.some((message) => message.type === 'offer-close'), 'closing');
+  assert.deepEqual(shell.messages.map((message) => message.type), ['open', 'offer-close']); assert.equal(shell.messages[0].link, 'https://www.youtube.com/playlist?list=PLabc');
+
+  // The button in the browser works with and without Smart copy.
+  await post('/settings', { smartCopy: false }); shell.send({ type: 'offer', link: 'https://www.youtube.com/' }); await until(() => offers().length === 1, 'an answer for a start page');
+  const empty = await read(); assert.match(empty.note, /page of one video/); assert.deepEqual(empty.downloads, {});
+  shell.send({ type: 'offer', link: 'https://demo.pullio.invalid/video' }); await until(() => offers().length === 2, 'the sent page');
+  assert.deepEqual((await (await shell.request('/api/jobs')).json()).jobs, [], 'nothing is downloaded yet');
+  const added = await shell.request('/api/queue/direct', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify((await read()).downloads.video) });
+  assert.equal(added.status, 200); await until(() => shell.messages.some((message) => message.type === 'transfers'), 'news for the page');
+  assert.equal((await post('/bookmark')).status, 204); await until(() => shell.messages.some((message) => message.type === 'open-bookmark'), 'the steps for the button');
 });
 
 test('a finished download is saved to the folder, shown there, and saved again when it is gone', { timeout: 90_000 }, async (t) => {

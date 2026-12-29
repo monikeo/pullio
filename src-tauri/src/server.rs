@@ -4,7 +4,7 @@
 //! The page in the window has no access to Windows at all: it asks the server, and the server can
 //! only send the few requests in `receive`.
 
-use crate::{lock, open_folder, page_event, quit, start_address, system, Shell, WINDOW};
+use crate::{clipboard, is_web_link, lock, offer, open_folder, open_window, page_event, quit, start_address, system, Shell, WINDOW};
 use serde_json::{json, Value};
 use std::{
     error::Error,
@@ -126,7 +126,14 @@ fn receive(app: &AppHandle, message: Value) {
             // Nobody opens a window between the new address and the move to it.
             let shell = app.state::<Shell>();
             let _one = shell.opening.lock();
-            lock(app).address = Some(format!("http://127.0.0.1:{}", number("port")));
+            let sent_page = {
+                let mut state = lock(app);
+                state.address = Some(format!("http://127.0.0.1:{}", number("port")));
+                state.sent_page.take()
+            };
+            if let Some(link) = sent_page {
+                offer::request(app, link);
+            }
             if let Some(window) = app.get_webview_window(WINDOW) {
                 if let Some(address) = start_address(app) {
                     let _ = window.navigate(address);
@@ -134,6 +141,19 @@ fn receive(app: &AppHandle, message: Value) {
             }
         }
         "settings" => remember_settings(app, &message),
+        "offer" => offer::set(app, true),
+        "offer-close" => offer::set(app, false),
+        "open" => {
+            let link = text("link");
+            open_window(app, is_web_link(&link).then_some(link));
+        }
+        "transfers" => tell_page(app, "pullio-transfers", &Value::Null),
+        "open-bookmark" => {
+            if let Ok(folder) = app.path().resource_dir() {
+                let page = plain(folder).join("core").join("bookmark.html");
+                thread::spawn(move || tauri_plugin_opener::open_path(page, None::<&str>));
+            }
+        }
         "update" => {
             let now = message["now"].as_bool().unwrap_or_default();
             let installer = PathBuf::from(text("path"));
@@ -196,10 +216,22 @@ fn receive(app: &AppHandle, message: Value) {
 }
 
 fn remember_settings(app: &AppHandle, message: &Value) {
-    let mut state = lock(app);
-    state.folder = PathBuf::from(message["folder"].as_str().unwrap_or_default());
-    state.keep_running = message["keepRunning"].as_bool().unwrap_or(true);
-    state.tray_notice = message["trayNotice"].as_bool().unwrap_or_default();
+    let smart_copy = message["smartCopy"].as_bool().unwrap_or_default();
+    let watching = {
+        let mut state = lock(app);
+        state.folder = PathBuf::from(message["folder"].as_str().unwrap_or_default());
+        state.keep_running = message["keepRunning"].as_bool().unwrap_or(true);
+        state.tray_notice = message["trayNotice"].as_bool().unwrap_or_default();
+        if !smart_copy {
+            state.watcher = None;
+        }
+        state.watcher.is_some()
+    };
+    if smart_copy && !watching {
+        let reporter = app.clone();
+        let watcher = clipboard::watch(move |text| send(&reporter, &json!({ "type": "copied", "text": text })));
+        lock(app).watcher = watcher;
+    }
 }
 
 /// The server ended. That is expected when quitting. Otherwise it gets another chance.
@@ -215,6 +247,8 @@ fn stopped(app: &AppHandle) {
         state.starts.retain(|start| start.elapsed() < WITHIN);
         state.starts.len() < STARTS
     };
+    // Its buttons would not work any more.
+    offer::set(app, false);
     if again {
         thread::sleep(Duration::from_millis(500));
         if start(app).is_ok() {
