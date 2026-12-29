@@ -163,6 +163,7 @@ test('a finished download is saved to the folder, shown there, and saved again w
   const { jobId } = await (await post('/api/queue', { url: 'https://demo.pullio.invalid/video', itag: '720p', title: 'Desktop clip', provider: 'generic', type: 'video', targetContainer: 'mp4' })).json();
   const folder = path.join(directory, 'Downloads', 'Pullio');
   const name = await until(() => fs.existsSync(folder) && fs.readdirSync(folder)[0], 'saved file', 60_000);
+  assert.equal((await until(() => shell.messages.find((message) => message.type === 'notify'), 'notice without a window')).body, name);
   assert.match(name, /^Desktop clip.*\.mp4$/); const file = path.join(folder, name); const size = fs.statSync(file).size; assert.ok(size > 1000);
   const shown = async () => { shell.messages.length = 0; assert.equal((await post('/api/desktop/show', { id: jobId })).status, 204); return (await until(() => shell.messages.find((message) => message.type === 'show-file'), 'shown file')).path; };
   await until(async () => (await (await shell.request(`/api/jobs/${jobId}`)).json()).status === 'completed', 'completed');

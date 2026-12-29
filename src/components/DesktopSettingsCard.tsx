@@ -64,7 +64,7 @@ export default function DesktopSettingsCard() {
         <label key={name} className="flex items-center justify-between gap-3 cursor-pointer min-h-11">
           <span>
             <span className="text-xs font-bold text-white block">{title}</span>
-            <span className="text-[11px] text-gray-400">{help}</span>
+            <span className="text-[11px] text-gray-400 block mt-0.5 leading-snug">{help}</span>
           </span>
           <input type="checkbox" checked={settings?.[name] ?? false} disabled={!settings || busy !== null} onChange={(event) => void toggle(name, event.target.checked)}
             className="size-5 accent-[var(--accent)] rounded cursor-pointer shrink-0 disabled:opacity-40" />

@@ -236,6 +236,11 @@ export class DesktopConnection {
     return router;
   }
 
+  /** The page's own "Notify When Finished" setting. */
+  wantsNotices(): boolean {
+    try { return JSON.parse(this.state.mediagrabber_prefs || '{}').notifyOnComplete !== false; } catch { return true; }
+  }
+
   notify(title: string, body: string) { this.send({ type: 'notify', title: title.slice(0, 80), body: body.slice(0, 200) }); }
 
   /** Resolves when all settings are on disk. */

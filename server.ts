@@ -673,6 +673,7 @@ const cookieLeases = new CookieLeases(cookieStore, path.join(STORAGE_ROOT, 'pull
 const savedAnalyses = new SavedAnalyses(path.join(STORAGE_ROOT, 'pullio-data'), { key: desktopStart?.key });
 const savedFiles = desktopStart ? new SavedFiles(path.join(STORAGE_ROOT, 'pullio-data', 'saved-files.json')) : null;
 let stopServer: () => void = () => process.exit(0);
+let openPages = () => 0;
 const desktop = desktopStart ? new DesktopConnection(desktopStart, path.join(STORAGE_ROOT, 'pullio-data'), { version: APP_VERSION, stop: () => stopServer() }) : null;
 const engineWorker = new EngineWorker({
   executable: YT_DLP_PATH, directory: path.join(STORAGE_ROOT, 'pullio-data', 'engine-plugin'), cacheDirectory: path.join(STORAGE_ROOT, 'pullio-data', 'engine-cache'),
@@ -1195,7 +1196,11 @@ function publicErrorMessage(error: unknown, fallback: string): string {
 /** Desktop app only: put a finished file into the chosen folder. A problem there never fails the job. */
 async function saveToFolder(id: string, source: string, name: string): Promise<void> {
   if (!savedFiles || !desktop) return;
-  try { await savedFiles.save(id, source, desktop.settings.folder, name); } catch (error) {
+  try {
+    const file = await savedFiles.save(id, source, desktop.settings.folder, name);
+    // The page announces its own files. Without a window, someone else has to.
+    if (!openPages() && desktop.wantsNotices()) desktop.notify('Your file is ready', path.basename(file));
+  } catch (error) {
     log.error("DESKTOP", `Could not save ${id} to the download folder`, error);
     desktop.notify('File not saved', saveErrorMessage(error));
   }
@@ -1241,6 +1246,7 @@ async function startServer() {
 
   // Initialize WebSocket Server
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+  openPages = () => wss.clients.size;
   wss.on('error', (error) => log.warn("WS", "WebSocket server error", error.message));
   const guardOptions = { bindHost: HOST, allowedHosts: desktop ? undefined : process.env.PULLIO_ALLOWED_HOSTS };
 
