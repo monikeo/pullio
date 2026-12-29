@@ -33,7 +33,7 @@ export class PullioServer {
     this.port ||= await freePort();
     this.child = spawn(process.execPath, ['--import', 'tsx', 'server.ts'], {
       cwd: ROOT, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, NODE_ENV: 'test', PULLIO_ENABLE_DEMOS: '1', HOST: '127.0.0.1', PORT: String(this.port), PULLIO_STORAGE_DIR: this.storage, PULLIO_COOKIES_FILE: path.join(this.storage, 'cookies.txt') },
+      env: { ...process.env, NODE_ENV: 'test', PULLIO_ENABLE_DEMOS: '1', PULLIO_ENGINE_WORKER: '0', HOST: '127.0.0.1', PORT: String(this.port), PULLIO_STORAGE_DIR: this.storage, PULLIO_COOKIES_FILE: path.join(this.storage, 'cookies.txt') },
     });
     for (const stream of [this.child.stdout, this.child.stderr]) stream!.on('data', (data) => { this.log = (this.log + data).slice(-4000); });
     await expect.poll(async () => {

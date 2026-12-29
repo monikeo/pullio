@@ -20,13 +20,15 @@ import { detectProviderFromUrl, providerFromExtractor } from './src/lib/provider
 import { assertPublicMediaUrl, isValidMediaUrl, publicOnlyLookup } from './src/lib/netSafety.server';
 import { createApiRequestGuard, isAllowedUpgrade } from './src/lib/requestGuard.server';
 import { MediaEngine } from './src/lib/engine.server';
+import { EngineWorker, EngineWorkerError } from './src/lib/engineWorker.server';
 import { downloadSubtitle, isValidSubtitleLanguage } from './src/lib/subtitles.server';
 import { classifyMediaError, withoutServerDetails } from './src/lib/mediaErrors.server';
 import { extractMediaUrlFromText, normalizeMediaUrl } from './src/lib/mediaUrls';
 import { AnalysisPool, MediaSummary, isPlaylistUrl, parseFirstJson, platformArgs, summarizeMedia } from './src/lib/analysis.server';
 import { detectMediaFile, preferMp4Audio, shortQuality } from './src/lib/mediaFormats.server';
-import { AUDIO_TARGETS, MediaProbe, buildConversionArgs, conversionErrorMessage, lowerPriority, parseMediaProbe } from './src/lib/conversion.server';
+import { AUDIO_TARGETS, ConversionPlan, MediaProbe, MediaTracks, VideoChip, VideoMode, conversionErrorMessage, conversionPlans, lowerPriority, parseMediaProbe, parseMediaTracks, usesH264 } from './src/lib/conversion.server';
 import { CookieLeases } from './src/lib/cookieLease.server';
+import { SavedAnalyses } from './src/lib/savedAnalyses.server';
 import { EgressProxy, needsEgressProxy } from './src/lib/egressProxy.server';
 import { isAbortError, removeStaleToolFolders, removeToolFolder, runTool, spawnTool, stopAllProcesses, stopProcessTree } from './src/lib/processes.server';
 import { contentSecurityPolicy, createClientHandler } from './src/lib/staticFiles.server';
@@ -356,22 +358,29 @@ const analysisPool = new AnalysisPool<MediaSummary>();
 const playlistPool = new AnalysisPool<{ playlist: any } | { single: MediaSummary }>({ limit: 2, maxWaiting: 12 });
 
 /** Run yt-dlp in a read-only mode and return its first JSON document, retrying network failures over IPv4 once. */
-async function readEngineJson(url: string, args: string[], limits: { timeoutMs: number; maxBytes: number }, signal: AbortSignal, retry = 0): Promise<any> {
+async function readEngineJson(url: string, args: string[], limits: { timeoutMs: number; maxBytes: number }, signal: AbortSignal, retry = 0, useWorker = true): Promise<any> {
   await mediaEngine.waitForIdle();
   const run = await prepareEngineRun(url);
   let succeeded = false;
   try {
-    const { stdout } = await runTool(YT_DLP_PATH, [
+    const engineArgs = [
       ...args, "--no-warnings", "--retries", "3", "--fragment-retries", "3", "--socket-timeout", "30",
       ...(retry > 0 ? ["--force-ipv4"] : []), ...run.args, "--", url,
-    ], { ...limits, signal });
+    ];
+    const answer = useWorker ? await engineWorker.run(engineArgs, { ...limits, signal }) : null;
+    const { stdout } = answer || await runTool(YT_DLP_PATH, engineArgs, { ...limits, signal });
     succeeded = true;
     return parseFirstJson(stdout);
   } catch (err: any) {
+    if (err instanceof EngineWorkerError) {
+      log.warn("YT-DLP", `The ready yt-dlp process could not be used, so a normal run takes over. ${err.message}`);
+      await run.release(false);
+      return readEngineJson(url, args, limits, signal, retry, false);
+    }
     if (retry < 1 && !isAbortError(err) && NETWORK_FAILURE.test(String(err?.stderr || ''))) {
       log.warn("YT-DLP", `Analysis attempt ${retry + 1} failed for ${url}. Retrying over IPv4...`);
       await run.release(false);
-      return readEngineJson(url, args, limits, signal, retry + 1);
+      return readEngineJson(url, args, limits, signal, retry + 1, useWorker);
     }
     throw err;
   } finally {
@@ -381,12 +390,14 @@ async function readEngineJson(url: string, args: string[], limits: { timeoutMs: 
 
 /** Metadata and formats for one video. Repeated requests within a few minutes reuse the result. */
 function analyzeMedia(url: string, signal?: AbortSignal): Promise<MediaSummary> {
-  return analysisPool.run(url, async (running) => summarizeMedia(
-    await readEngineJson(url, ["--dump-json", "--no-playlist", "--playlist-items", "1"], { timeoutMs: 90_000, maxBytes: 15 * 1024 * 1024 }, running)
-  ), signal);
+  return analysisPool.run(url, async (running) => {
+    const info = await readEngineJson(url, ["--dump-json", "--no-playlist", "--playlist-items", "1"], { timeoutMs: 90_000, maxBytes: 15 * 1024 * 1024 }, running);
+    savedAnalyses.save(url, info);
+    return summarizeMedia(info);
+  }, signal);
 }
 
-function forgetAnalyses() { analysisPool.clear(); playlistPool.clear(); }
+function forgetAnalyses() { analysisPool.clear(); playlistPool.clear(); return savedAnalyses.clear(); }
 
 /** Aborts when the client goes away before its answer is ready. */
 function clientSignal(res: express.Response): AbortSignal {
@@ -659,6 +670,11 @@ const UPLOADS_DIR = storageFolder("uploads");
 const CONVERTED_DIR = storageFolder("converted");
 
 const cookieLeases = new CookieLeases(COOKIES_FILE, path.join(STORAGE_ROOT, 'pullio-data'));
+const savedAnalyses = new SavedAnalyses(path.join(STORAGE_ROOT, 'pullio-data'));
+const engineWorker = new EngineWorker({
+  executable: YT_DLP_PATH, directory: path.join(STORAGE_ROOT, 'pullio-data', 'engine-plugin'), cacheDirectory: path.join(STORAGE_ROOT, 'pullio-data', 'engine-cache'),
+  enabled: process.env.PULLIO_ENGINE_WORKER !== '0',
+});
 
 
 // Allowed media extensions whitelist and dangerous extension blacklist
@@ -731,6 +747,9 @@ export interface ConversionJob {
   qualityPreset?: string;
   videoResolution?: string;
   audioBitrate?: string;
+  videoMode?: VideoMode;
+  /** How the file was made: tracks copied as they are, or encoded by the graphics chip or the processor. */
+  method?: ConversionPlan['method'];
   studioPurpose?: 'preview' | 'cleanup-preview' | 'enhancement';
   enhancementSettings?: AudioEnhancementSettings;
   audioEdit?: AudioEditSettings;
@@ -783,10 +802,54 @@ function publicConversionJob(job: ConversionJob) {
 }
 
 /** Read an input's duration and tracks. FFmpeg exits with an error here because no output is requested. */
-async function probeMedia(filePath: string): Promise<MediaProbe> {
+async function probeMedia(filePath: string): Promise<MediaProbe & { tracks: MediaTracks }> {
   const output = await runTool(ffmpegPath || "ffmpeg", ["-hide_banner", "-protocol_whitelist", "file,pipe", "-i", filePath], { timeoutMs: 20_000, maxBytes: 1024 * 1024 })
     .then((result) => result.stderr, (error) => String(error?.stderr || ''));
-  return parseMediaProbe(output);
+  return { ...parseMediaProbe(output), tracks: parseMediaTracks(output) };
+}
+
+const videoChip = new VideoChip((args) => runTool(ffmpegPath || "ffmpeg", ["-hide_banner", "-nostdin", "-v", "error", ...args], { timeoutMs: 15_000, maxBytes: 1024 * 1024 }).then(() => true));
+
+/** Run FFmpeg once for a job, passing on its progress. A failure is part of the result. */
+function runConversionProcess(job: ConversionJob, args: string[], totalDuration: number, background: boolean): Promise<{ code: number | null; stderr: string; stalled: boolean; startError?: Error }> {
+  const child = spawnTool(ffmpegPath || "ffmpeg", args);
+  if (background) lowerPriority(child);
+  activeConversionProcesses.set(job.jobId, child);
+  let stderr = ""; let stalled = false;
+  // Long conversions are allowed as long as FFmpeg keeps reporting progress; a stuck process is stopped.
+  const watchdog = new StallWatchdog(() => CONVERSION_STALL_MS, () => {
+    stalled = true;
+    try { child.kill("SIGKILL"); } catch {}
+  }, 5000);
+  child.stderr!.on("data", (chunk) => {
+    watchdog.activity();
+    const line = chunk.toString();
+    stderr = (stderr + line).slice(-32_000);
+    const time = line.match(/time=(\d+):(\d+):(\d+\.?\d*)/);
+    if (!time) return;
+    if (totalDuration > 0) {
+      const seconds = Number(time[1]) * 3600 + Number(time[2]) * 60 + Number(time[3]);
+      job.progress = Math.round(Math.min(99, Math.max(1, (seconds / totalDuration) * 100)) * 10) / 10;
+      const speed = line.match(/speed=\s*([0-9.]+x)/)?.[1];
+      if (speed) {
+        job.speed = speed;
+        if (parseFloat(speed) > 0) {
+          const left = Math.max(0, Math.ceil((totalDuration - seconds) / parseFloat(speed)));
+          job.eta = `${String(Math.floor(left / 60)).padStart(2, "0")}:${String(left % 60).padStart(2, "0")}`;
+        }
+      }
+    } else job.progress = Math.min(95, job.progress + 2);
+    broadcastConvertUpdate(job.jobId);
+  });
+  return new Promise((resolve) => {
+    const finish = (code: number | null, startError?: Error) => {
+      watchdog.stop();
+      if (activeConversionProcesses.get(job.jobId) === child) activeConversionProcesses.delete(job.jobId);
+      resolve({ code, stderr, stalled, startError });
+    };
+    child.once("close", (code) => finish(code));
+    child.once("error", (error) => finish(null, error));
+  });
 }
 
 function formatBytes(bytes: number): string {
@@ -854,134 +917,68 @@ async function processConversionJob(jobId: string) {
     job.outputPath = outputPath;
     job.outputFileName = outputFileName;
 
-    const args: string[] = ["-y", "-nostdin", "-hide_banner", "-protocol_whitelist", "file,pipe", "-i", job.inputPath];
-
+    let plans: ConversionPlan[];
     if (job.studioPurpose) {
-      args.push('-map', '0:a:0', '-vn', '-map_metadata', '-1');
+      const output = ['-map', '0:a:0', '-vn', '-map_metadata', '-1'];
       if (job.enhancementSettings) {
         const filters = job.studioPurpose === 'cleanup-preview'
           ? buildAudioCleanupFilters(job.enhancementSettings)
           : buildAudioEnhancementFilters(job.enhancementSettings, job.audioEdit, sourceDuration);
-        if (filters.length) args.push('-af', filters.join(','));
+        if (filters.length) output.push('-af', filters.join(','));
       }
-      if (job.studioPurpose === 'preview' || job.studioPurpose === 'cleanup-preview') args.push('-c:a', 'pcm_s16le', '-ar', '48000', '-ac', '2');
-      else args.push(...getAudioEncoderArgs(targetExt as AudioExportFormat, job.exportQuality!));
+      if (job.studioPurpose === 'preview' || job.studioPurpose === 'cleanup-preview') output.push('-c:a', 'pcm_s16le', '-ar', '48000', '-ac', '2');
+      else output.push(...getAudioEncoderArgs(targetExt as AudioExportFormat, job.exportQuality!));
+      plans = [{ method: 'processor', input: [], output }];
     } else {
-      args.push(...buildConversionArgs(job, probe));
+      plans = conversionPlans(job, probe);
+      // Looking for a graphics chip takes about a second once, so only do it when it can be used.
+      if (job.videoMode === 'fast' && usesH264(targetExt) && plans[0].method !== 'copy') plans = conversionPlans(job, probe, await videoChip.encoder());
     }
-
-    args.push(outputPath);
+    if (conversionJobs.get(jobId) !== job || shuttingDown) return;
 
     log.info("CONVERT", `Starting conversion job ${jobId} -> ${targetExt}`);
-    const child = spawnTool(ffmpegPath || "ffmpeg", args);
     // Audio jobs are short and use one core; only long video encodes should give way to other apps.
-    if (!job.studioPurpose && !AUDIO_TARGETS.includes(targetExt)) lowerPriority(child);
-    activeConversionProcesses.set(jobId, child);
-    // Long conversions are allowed as long as FFmpeg keeps reporting progress; a stuck process is stopped.
-    let stalled = false;
-    const watchdog = new StallWatchdog(() => CONVERSION_STALL_MS, () => {
-      stalled = true;
-      try { child.kill("SIGKILL"); } catch {}
-    }, 5000);
-
-    let stderrData = "";
-    await new Promise<void>((resolve) => {
-      let settled = false;
-      const finish = () => {
-        if (settled) return;
-        settled = true;
-        watchdog.stop();
-        resolve();
-      };
-
-      child.stderr!.on("data", (chunk) => {
-      watchdog.activity();
-      const line = chunk.toString();
-      stderrData = (stderrData + line).slice(-32_000);
-
-      const timeMatch = line.match(/time=(\d+):(\d+):(\d+\.?\d*)/);
-      const speedMatch = line.match(/speed=\s*([0-9.]+x)/);
-
-      let updated = false;
-
-      if (timeMatch && totalDuration > 0) {
-        const curHours = parseFloat(timeMatch[1]);
-        const curMins = parseFloat(timeMatch[2]);
-        const curSecs = parseFloat(timeMatch[3]);
-        const curTotal = curHours * 3600 + curMins * 60 + curSecs;
-        const pct = Math.min(99, Math.max(1, (curTotal / totalDuration) * 100));
-        job.progress = Math.round(pct * 10) / 10;
-        updated = true;
-
-        if (speedMatch) {
-          job.speed = speedMatch[1];
-          const speedNum = parseFloat(speedMatch[1]);
-          if (speedNum > 0) {
-            const remSecs = Math.max(0, Math.ceil((totalDuration - curTotal) / speedNum));
-            job.eta = `${String(Math.floor(remSecs / 60)).padStart(2, "0")}:${String(remSecs % 60).padStart(2, "0")}`;
-          }
-        }
-      } else if (timeMatch) {
-        job.progress = Math.min(95, job.progress + 2);
-        updated = true;
+    const background = !job.studioPurpose && !AUDIO_TARGETS.includes(targetExt);
+    for (const [index, plan] of plans.entries()) {
+      job.method = plan.method;
+      const result = await runConversionProcess(job, ["-y", "-nostdin", "-hide_banner", ...plan.input, "-protocol_whitelist", "file,pipe", "-i", job.inputPath, ...plan.output, outputPath], totalDuration, background);
+      if (conversionJobs.get(jobId) !== job) {
+        await fs.promises.rm(outputPath, { force: true }).catch(() => {});
+        return;
       }
-
-      if (updated) {
-        broadcastConvertUpdate(jobId);
-      }
-      });
-
-      child.on("close", (code) => {
-      activeConversionProcesses.delete(jobId);
-      try {
-        if (conversionJobs.get(jobId) !== job) {
-          try { if (fs.existsSync(outputPath)) fs.unlinkSync(outputPath); } catch {}
-          return;
-        }
-        if (code === 0 && fs.existsSync(outputPath)) {
-          const stats = fs.statSync(outputPath);
-          job.status = "completed";
-          job.progress = 100;
-          job.speed = "0x";
-          job.eta = "00:00";
-          job.outputFileSize = formatBytes(stats.size);
-          job.outputBytes = stats.size;
-          broadcastConvertUpdate(jobId, true);
-          log.info("CONVERT", `Conversion job ${jobId} completed successfully! Size: ${job.outputFileSize}`);
-        } else {
-          job.status = "failed";
-          job.error = stalled
-            ? 'Conversion stopped because FFmpeg made no progress for several minutes. Retry the file.'
-            : /matches no streams|does not contain any stream/i.test(stderrData)
-            ? 'This source does not contain a decodable audio track.'
-            : job.studioPurpose && !/no space left on device/i.test(stderrData) ? 'Audio processing failed. Check that the source has a supported audio track and try again.'
-            : conversionErrorMessage(stderrData, probe, targetExt);
-          void fs.promises.rm(outputPath, { force: true }).catch(() => {});
-          broadcastConvertUpdate(jobId, true);
-          log.error("CONVERT", `Conversion job ${jobId} failed with code ${code}: ${stderrData.trim().split(/\r?\n/).slice(-3).join(' | ')}`);
-        }
-      } catch (err: any) {
-        if (conversionJobs.get(jobId) === job) {
-          job.status = "failed";
-          job.error = err.message || "Failed to finalize conversion output.";
-          broadcastConvertUpdate(jobId, true);
-        }
-      } finally {
-        finish();
-      }
-      });
-
-      child.on("error", (err) => {
-      activeConversionProcesses.delete(jobId);
-      if (conversionJobs.get(jobId) === job) {
-        job.status = "failed";
-        job.error = 'FFmpeg could not be started on the server. Run "npm install" in the Pullio folder, then restart it.';
+      const size = result.code === 0 ? await fs.promises.stat(outputPath).then((stats) => stats.size, () => 0) : 0;
+      if (size > 0) {
+        job.status = "completed";
+        job.progress = 100;
+        job.speed = "0x";
+        job.eta = "00:00";
+        job.outputFileSize = formatBytes(size);
+        job.outputBytes = size;
         broadcastConvertUpdate(jobId, true);
-        log.error("CONVERT", `FFmpeg spawn error for job ${jobId}: ${err.message}`);
+        log.info("CONVERT", `Conversion job ${jobId} completed (${plan.method}). Size: ${job.outputFileSize}`);
+        return;
       }
-      finish();
-      });
-    });
+      await fs.promises.rm(outputPath, { force: true }).catch(() => {});
+      const reason = result.startError?.message || result.stderr.trim().split(/\r?\n/).slice(-3).join(' | ');
+      if (index < plans.length - 1 && !shuttingDown && !result.startError && !/no space left on device/i.test(result.stderr)) {
+        log.warn("CONVERT", `Conversion job ${jobId} did not work with "${plan.method}"; trying the next way. ${reason}`);
+        job.progress = 0; job.speed = "Starting..."; job.eta = "Calculating...";
+        broadcastConvertUpdate(jobId, true);
+        continue;
+      }
+      job.status = "failed";
+      job.error = result.startError
+        ? 'FFmpeg could not be started on the server. Run "npm install" in the Pullio folder, then restart it.'
+        : result.stalled
+        ? 'Conversion stopped because FFmpeg made no progress for several minutes. Retry the file.'
+        : /matches no streams|does not contain any stream/i.test(result.stderr)
+        ? 'This source does not contain a decodable audio track.'
+        : job.studioPurpose && !/no space left on device/i.test(result.stderr) ? 'Audio processing failed. Check that the source has a supported audio track and try again.'
+        : conversionErrorMessage(result.stderr, probe, targetExt);
+      broadcastConvertUpdate(jobId, true);
+      log.error("CONVERT", `Conversion job ${jobId} failed with code ${result.code}: ${reason}`);
+      return;
+    }
 
   } catch (err: any) {
     activeConversionProcesses.delete(jobId);
@@ -1193,7 +1190,7 @@ const MAX_WAITING_CONVERSIONS = 200;
 const MAX_SOCKETS = 200;
 
 async function startServer() {
-  await Promise.all([recoverDownloadQueue(), cookieLeases.cleanUp(), removeStaleToolFolders()]);
+  await Promise.all([recoverDownloadQueue(), cookieLeases.cleanUp(), savedAnalyses.cleanUp(), removeStaleToolFolders()]);
   if (needsEgressProxy(HOST)) await egressProxy.start();
   const app = express();
   app.disable('x-powered-by');
@@ -1482,13 +1479,16 @@ async function startServer() {
     });
   });
 
+  // The interface calls this when someone is about to enter a link, so yt-dlp is ready by then.
+  app.post("/api/engine/warm", (_req, res) => { engineWorker.warm(); res.status(204).end(); });
+
   // Update yt-dlp in place. Platforms change often; an outdated extractor is the usual cause of failures.
   app.post("/api/engine/update", async (_req, res) => {
     if (activeChildProcesses.size > 0 || activeSubtitleJobs > 0) {
       return res.status(409).json({ error: "Pause or finish active downloads before updating the engine." });
     }
     try {
-      const result = await mediaEngine.update();
+      const result = await mediaEngine.update(() => engineWorker.pause());
       forgetAnalyses();
       log.info("ENGINE", result?.message || "Engine update finished");
       res.status(result?.ok ? 200 : 502).json({ ...result, ...(result?.ok ? {} : { error: result?.message }) });
@@ -2440,6 +2440,9 @@ async function startServer() {
         if (item.videoResolution !== undefined && !allowedResolutions.has(item.videoResolution)) {
           return res.status(400).json({ error: "Unsupported video resolution." });
         }
+        if (item.videoMode !== undefined && item.videoMode !== 'fast' && item.videoMode !== 'small') {
+          return res.status(400).json({ error: "Unsupported video mode." });
+        }
 
         let fileInfo = uploadedFiles.get(uploadId);
 
@@ -2502,6 +2505,7 @@ async function startServer() {
           targetFormat,
           qualityPreset: item.qualityPreset || item.audioBitrate || "320k",
           videoResolution: item.videoResolution || "original",
+          videoMode: item.videoMode || "small",
           audioBitrate: allowedBitrates.has(item.audioBitrate)
             ? item.audioBitrate
             : allowedBitrates.has(item.qualityPreset) ? item.qualityPreset : "320k",
@@ -2695,7 +2699,7 @@ async function startServer() {
     pendingConversionQueue.length = 0;
     await stopAllProcesses();
     await Promise.allSettled(activeDownloadWorkers.values());
-    await downloadJournal.flush();
+    await Promise.all([downloadJournal.flush(), savedAnalyses.clear()]);
     egressProxy.stop(); server.close(); wss.close(); removeToolFolder(); process.exit(0);
   };
   // SIGHUP also covers closing the console window on Windows.
@@ -2825,7 +2829,8 @@ async function processDownloadJob(jobId: string) {
     const demo = isDemoUrl(job.url);
     if (!demo) run = await prepareEngineRun(job.url);
     if (jobQueue.get(jobId) !== job || job.status !== 'downloading' || shuttingDown) return;
-    await runDownloadWorker(job, {
+    const download = (infoFile: string | null) => runDownloadWorker(job, {
+      infoFile,
       directory: DOWNLOADS_DIR, executable: YT_DLP_PATH, format: job.type === 'video' && job.targetContainer === 'mp4' ? preferMp4Audio(getYtDlpFormatArg(job.itag, job.type)) : getYtDlpFormatArg(job.itag, job.type),
       runtimeArgs: run.args, ffmpeg: ffmpegPath || '', ffmpegDirectory: FFMPEG_DIR,
       demo, processes: activeChildProcesses,
@@ -2859,6 +2864,19 @@ async function processDownloadJob(jobId: string) {
         broadcastJobUpdate(jobId, true);
       },
     });
+    const infoFile = demo ? null : await savedAnalyses.open(job.url);
+    if (jobQueue.get(jobId) !== job || job.status !== 'downloading' || shuttingDown) return;
+    try {
+      await download(infoFile);
+    } catch (error) {
+      // The site can refuse addresses it gave out earlier. Look the link up again before calling it a failure.
+      if (!infoFile || jobQueue.get(jobId) !== job || job.status !== 'downloading' || shuttingDown) throw error;
+      log.warn("QUEUE", `Job ${jobId} could not use the saved analysis; looking the link up again. ${String((error as Error)?.message || '').trim().split(/\r?\n/).pop()?.slice(0, 200)}`);
+      await savedAnalyses.forget(job.url);
+      await run.release(false); run = await prepareEngineRun(job.url);
+      if (jobQueue.get(jobId) !== job || job.status !== 'downloading' || shuttingDown) return;
+      await download(null);
+    }
   } catch (error) {
     if (jobQueue.get(jobId) !== job || job.status !== 'downloading' || shuttingDown) return;
     const reason = error instanceof Error ? error.message : 'The download could not finish.';
@@ -2901,6 +2919,7 @@ const sweepTimer = setInterval(async () => {
   if (sweeping || shuttingDown) return;
   sweeping = true;
   try {
+    await savedAnalyses.removeExpired();
     const now = Date.now();
     const expiryMs = 15 * 60 * 1000; // 15 minutes
     const activeConversions = Array.from(conversionJobs.values()).filter(

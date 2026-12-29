@@ -88,9 +88,12 @@ export class MediaEngine {
    * Run yt-dlp's self-updater against the official stable release channel. Platform sites change
    * often, so an outdated extractor is the most common cause of failed downloads.
    */
-  update(): Promise<EngineStatus['lastUpdate']> {
+  update(prepare?: () => Promise<() => void>): Promise<EngineStatus['lastUpdate']> {
     if (this.updating) return this.updating;
+    let resume: (() => void) | undefined;
     this.updating = (async () => {
+      // Windows cannot replace a program that is running.
+      resume = await prepare?.();
       const from = await this.getYtDlpVersion();
       let result = await this.tools.run(this.ytDlpPath, ['--update-to', 'stable', '--no-warnings'], 180_000);
       // GitHub answers 60 anonymous version lookups an hour per address. Naming the version needs none.
@@ -117,7 +120,7 @@ export class MediaEngine {
         : upToDate || from === to ? `yt-dlp ${to} is already the latest stable release.` : `Updated yt-dlp from ${from || 'unknown'} to ${to}.`;
       this.lastUpdate = { at: Date.now(), ok, message, from, to };
       return this.lastUpdate;
-    })().finally(() => { this.updating = null; });
+    })().finally(() => { resume?.(); this.updating = null; });
     return this.updating;
   }
 }

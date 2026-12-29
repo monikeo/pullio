@@ -10,16 +10,18 @@ import ffmpeg from 'ffmpeg-static';
 import { WebSocket } from 'ws';
 import { AnalysisPool, isPlaylistUrl, parseFirstJson, platformArgs, summarizeMedia } from '../src/lib/analysis.server';
 import { getAudioEncoderArgs } from '../src/lib/audioEnhancement';
-import { buildConversionArgs, conversionErrorMessage, parseMediaProbe } from '../src/lib/conversion.server';
+import { VideoChip, buildConversionArgs, conversionErrorMessage, conversionPlans, parseMediaProbe, parseMediaTracks } from '../src/lib/conversion.server';
 import { CookieLeases } from '../src/lib/cookieLease.server';
 import { DownloadJournal } from '../src/lib/downloadJournal.server';
 import { describeEngineFailure } from '../src/lib/downloadWorker.server';
 import { EgressProxy, needsEgressProxy } from '../src/lib/egressProxy.server';
 import { MediaEngine } from '../src/lib/engine.server';
+import { EngineWorker, EngineWorkerError } from '../src/lib/engineWorker.server';
 import { classifyMediaError, withoutServerDetails } from '../src/lib/mediaErrors.server';
 import { buildMediaFormatList, detectMediaFile, preferMp4Audio, shortQuality } from '../src/lib/mediaFormats.server';
 import { isPrivateAddress } from '../src/lib/netSafety.server';
 import { removeStaleToolFolders, removeToolFolder, runTool, spawnTool, stopProcessTree } from '../src/lib/processes.server';
+import { SavedAnalyses } from '../src/lib/savedAnalyses.server';
 import { contentSecurityPolicy } from '../src/lib/staticFiles.server';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -37,6 +39,62 @@ test('an engine that dies without a reason gets a clear message, not its last lo
   assert.match(silent, /^The download engine stopped before it finished/);
   assert.match(classifyMediaError(describeEngineFailure('WARNING: x\nERROR: [generic] Odd problem')).message, /Odd problem/);
   assert.equal(classifyMediaError(describeEngineFailure('[PYI-1:ERROR] fwrite: No space left on device')).category, 'DISK_FULL');
+});
+
+test('a saved analysis is used for a while, then removed with everything private in it', async (t) => {
+  const directory = temporary('analyses'); t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  let now = 0; const analyses = new SavedAnalyses(directory, { ttlMs: 1000, maxEntries: 2, clock: () => now });
+  const info = { id: 'a', formats: [{ url: 'https://media.example.com/1' }], automatic_captions: { km: [] } }; const files = () => fs.readdirSync(directory);
+  analyses.save('one', info); const file = await analyses.open('one');
+  assert.deepEqual(JSON.parse(fs.readFileSync(file!, 'utf8')), { id: 'a', formats: info.formats });
+  if (process.platform !== 'win32') assert.equal(fs.statSync(file!).mode & 0o077, 0, 'only the server account can read it');
+  for (const skipped of [{ ...info, is_live: true }, { ...info, formats: [] }, { ...info, _type: 'playlist' }, null]) analyses.save('other', skipped);
+  assert.equal(await analyses.open('other'), null); assert.equal(await analyses.open('missing'), null);
+  now = 1000; assert.equal(await analyses.open('one'), null); assert.deepEqual(files(), []);
+  for (const url of ['one', 'two', 'three']) analyses.save(url, info);
+  await sleep(100); assert.equal(await analyses.open('one'), null); assert.equal(files().length, 2);
+  now = 5000; await analyses.removeExpired(); assert.deepEqual(files(), []);
+  analyses.save('one', info); await analyses.clear(); assert.deepEqual(files(), []);
+  analyses.save('one', info); await analyses.open('one'); fs.writeFileSync(path.join(directory, 'cookies.txt'), 'keep');
+  await new SavedAnalyses(directory).cleanUp(); assert.deepEqual(files(), ['cookies.txt'], 'a restart removes only its own files');
+});
+
+test('the ready yt-dlp answers like a normal run, and leads back to one when it fails', { timeout: 120_000 }, async (t) => {
+  const executable = path.resolve('node_modules/youtube-dl-exec/bin', process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp');
+  const directory = temporary('worker'); const workers: EngineWorker[] = [];
+  const site = http.createServer((req, res) => {
+    if (req.url === '/slow.mp4') return;
+    if (req.url !== '/clip.mp4') { res.writeHead(404).end(); return; }
+    res.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': '1000', 'Set-Cookie': 'visit=2; Max-Age=3600' }).end(req.method === 'HEAD' ? undefined : Buffer.alloc(1000));
+  });
+  await new Promise<void>((resolve) => site.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await Promise.all(workers.map((worker) => worker.stop())); site.closeAllConnections(); site.close(); fs.rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); });
+  const make = (options = {}) => { const worker = new EngineWorker({ executable, directory: path.join(directory, 'plugin'), cacheDirectory: path.join(directory, 'cache'), ...options }); workers.push(worker); return worker; };
+  const base = `http://127.0.0.1:${(site.address() as net.AddressInfo).port}`; const limits = { timeoutMs: 60_000, maxBytes: 1024 * 1024 };
+  const args = (name: string, ...more: string[]) => ['--dump-json', '--no-playlist', '--no-warnings', '--retries', '0', ...more, '--', `${base}/${name}`];
+
+  const worker = make(); const cookies = path.join(directory, 'run-cookies.txt'); fs.writeFileSync(cookies, '# Netscape HTTP Cookie File\n');
+  worker.warm(); assert.ok(worker.isRunning);
+  const [answer, second] = await Promise.all([worker.run(args('clip.mp4', '--cookies', cookies), limits), worker.run(args('clip.mp4'), limits)]);
+  assert.equal(second, null, 'a second link at the same time uses a normal run');
+  const normal = await runTool(executable, args('clip.mp4'), limits);
+  const facts = (output: string) => { const info = parseFirstJson(output); return { keys: Object.keys(info).filter((key) => key !== 'cookies').sort(), id: info.id, title: info.title, extractor: info.extractor, formats: info.formats.map((format: any) => [format.format_id, format.url, format.ext]) }; };
+  assert.deepEqual(facts(answer!.stdout), facts(normal.stdout)); assert.match(fs.readFileSync(cookies, 'utf8'), /visit\t2/, 'refreshed cookies are kept');
+  await assert.rejects(worker.run(args('gone.mp4'), limits), (error: any) => error.code === 1 && /HTTP Error 404/.test(error.stderr));
+  assert.ok(worker.isRunning, 'a link that does not exist is no reason to stop');
+
+  const cancel = new AbortController(); setTimeout(() => cancel.abort(), 500);
+  await assert.rejects(worker.run(args('slow.mp4'), { ...limits, signal: cancel.signal }), { name: 'AbortError' }); assert.equal(worker.isRunning, false);
+  await assert.rejects(worker.run(args('slow.mp4'), { ...limits, timeoutMs: 2500 }), /timed out/); assert.equal(worker.isRunning, false);
+  const interrupted = worker.run(args('slow.mp4'), limits); setTimeout(() => void worker.stop(), 2500);
+  await assert.rejects(interrupted, EngineWorkerError);
+  const resume = await worker.pause(); assert.equal(await worker.run(args('clip.mp4'), limits), null, 'it stays closed while yt-dlp is replaced'); resume();
+
+  const short = make({ idleMs: 200 }); assert.ok(await short.run(args('clip.mp4'), limits)); await sleep(1500); assert.equal(short.isRunning, false, 'it closes when nobody needs it');
+  const broken = make({ executable: path.join(directory, 'missing') });
+  for (let index = 0; index < 3; index++) await assert.rejects(broken.run(args('clip.mp4'), limits), EngineWorkerError);
+  assert.equal(await broken.run(args('clip.mp4'), limits), null, 'after three failures it is left alone for a while');
+  assert.equal(await make({ enabled: false }).run(args('clip.mp4'), limits), null);
 });
 
 test('an engine update still works when GitHub limits version lookups', async () => {
@@ -264,6 +322,65 @@ test('conversion settings give files that play everywhere', (t) => {
     assert.match(describe(output), /Audio:/, `${format} ${bitrate}`);
   }
   run(['-i', mono, ...getAudioEncoderArgs('ogg', '320k'), path.join(directory, 'studio.ogg')]);
+});
+
+test('videos that already fit are copied, and others use the graphics chip or the processor', (t) => {
+  const describeInput = (video: string, { container = 'mov,mp4,m4a,3gp,3g2,mj2', kbps = 3000, audio = 'aac (LC)', extra = '' } = {}) => ({ channels: 2, tracks: parseMediaTracks(
+    `Input #0, ${container}, from 'a, from b.mp4':\n  Duration: 00:01:00.00, start: 0.000000, bitrate: ${kbps} kb/s\n  Stream #0:0[0x1](und): Video: ${video} [SAR 1:1 DAR 16:9], 2900 kb/s, 29.97 fps, 30 tbr\n${extra}  Stream #0:1[0x2](und): Audio: ${audio} (mp4a / 0x6134706D), 48000 Hz, stereo, fltp\n  Stream #0:2: Video: mjpeg, yuvj420p(pc), 600x600 (attached pic)\n`) });
+  const web = 'h264 (High) (avc1 / 0x31637661), yuv420p(tv, bt709, progressive), 1920x1080';
+  assert.deepEqual(describeInput(web).tracks, { container: 'mov,mp4,m4a,3gp,3g2,mj2', kbps: 3000, audioCodecs: ['aac'], video: { codec: 'h264', width: 1920, height: 1080, fps: 29.97, plain: true } });
+  const ways = (probe: ReturnType<typeof describeInput>, job: { targetFormat?: string; videoResolution?: string; videoMode?: 'fast' | 'small' } = {}, chip: string | null = null) => conversionPlans({ targetFormat: 'mkv', videoResolution: 'original', ...job }, probe, chip).map((plan) => plan.method).join(' ');
+
+  assert.equal(ways(describeInput(web)), 'copy processor');
+  assert.equal(ways(describeInput(web, { kbps: 16_000 })), 'processor', 'a large recording still becomes smaller');
+  assert.equal(ways(describeInput(web, { kbps: 16_000 }), { videoMode: 'fast' }), 'copy processor');
+  assert.equal(ways(describeInput(web), { videoResolution: '720p' }), 'processor');
+  assert.equal(ways(describeInput(web), { videoResolution: '1080p' }), 'copy processor');
+  assert.equal(ways(describeInput(web), { targetFormat: 'avi' }), 'processor');
+  assert.equal(ways(describeInput(web, { container: 'avi' })), 'processor');
+  assert.equal(ways(describeInput(web, { extra: '      displaymatrix: rotation of -90.00 degrees\n' })), 'processor', 'rotated phone videos are turned upright');
+  for (const video of ['hevc (Main) (hvc1 / 0x31637668), yuv420p(tv), 1920x1080', 'h264 (High 10), yuv420p10le(progressive), 1920x1080', 'h264 (High), yuv420p(tv, top first), 1920x1080']) assert.equal(ways(describeInput(video)), 'processor', video);
+  assert.equal(ways(describeInput('vp9 (Profile 0), yuv420p(tv), 1920x1080', { container: 'matroska,webm', audio: 'opus' }), { targetFormat: 'webm' }), 'copy processor');
+  const [mixed] = conversionPlans({ targetFormat: 'mp4' }, describeInput(web, { audio: 'opus' }));
+  assert.deepEqual(mixed.output, ['-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart'], 'only the sound is encoded');
+  assert.deepEqual(conversionPlans({ targetFormat: 'mp3' }, describeInput(web)).map((plan) => plan.output), [buildConversionArgs({ targetFormat: 'mp3' }, { channels: 2 })]);
+
+  const hevc = describeInput('hevc (Main) (hvc1 / 0x31637668), yuv420p(tv), 1920x1080');
+  assert.equal(ways(hevc, { videoMode: 'fast' }, 'h264_qsv'), 'chip chip processor');
+  const shrunk = (video: string, videoResolution: string) => conversionPlans({ targetFormat: 'mp4', videoMode: 'fast', videoResolution }, describeInput(video), 'h264_qsv')[0].output.join(' ');
+  assert.match(shrunk('hevc (Main), yuv420p(tv), 1920x1080', '720p'), /^-vf scale_qsv=w=1280:h=720:mode=hq -c:v h264_qsv/);
+  assert.match(shrunk('hevc (Main), yuv420p(tv), 720x1280', '480p'), /scale_qsv=w=480:h=854:/, 'the short side of a portrait video is capped');
+  assert.doesNotMatch(shrunk('hevc (Main), yuv420p(tv), 1280x720', '1080p'), /scale_qsv/, 'never made larger');
+  assert.match(shrunk('hevc (Main 10), yuv420p10le(tv), 1920x1080', '720p'), /^-vf scale=/, '10-bit video is prepared by the processor');
+  assert.equal(ways(hevc, { videoMode: 'fast' }, 'h264_nvenc'), 'chip processor');
+  assert.equal(ways(hevc, { videoMode: 'fast' }), 'processor');
+  assert.equal(ways(hevc, { videoMode: 'small' }, 'h264_qsv'), 'processor');
+  assert.deepEqual(conversionPlans({ targetFormat: 'mp4' }, hevc)[0].output, buildConversionArgs({ targetFormat: 'mp4' }, hevc), 'the usual settings stay the default');
+
+  // A real copy keeps every frame and both tracks.
+  const directory = temporary('copy'); t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const read = (args: string[]) => { try { execFileSync(ffmpeg!, ['-y', '-nostdin', '-hide_banner', ...args], { stdio: 'pipe', windowsHide: true }); return ''; } catch (error: any) { return String(error.stderr); } };
+  const source = path.join(directory, 'source.mp4'); const output = path.join(directory, 'copy.mkv');
+  read(['-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=25:d=1', '-f', 'lavfi', '-i', 'sine=d=1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', source]);
+  const probe = { channels: 1, tracks: parseMediaTracks(read(['-i', source])) };
+  const [copy] = conversionPlans({ targetFormat: 'mkv', videoMode: 'fast' }, probe); assert.equal(copy.method, 'copy');
+  assert.equal(read([...copy.input, '-i', source, ...copy.output, output]), '');
+  const frames = (file: string) => execFileSync(ffmpeg!, ['-v', 'error', '-i', file, '-map', '0:v', '-f', 'framemd5', '-'], { encoding: 'utf8', windowsHide: true }).split('\n').filter((line) => line.startsWith('0,')).map((line) => line.split(',').pop());
+  assert.equal(frames(output).length, 25); assert.deepEqual(frames(output), frames(source));
+  assert.match(read(['-i', output]), /Audio: aac/);
+});
+
+test('the graphics chip is found by a real test encode, once', async () => {
+  let now = 0; const tried: string[] = []; let working = 'h264_nvenc';
+  const chip = new VideoChip(async (args) => { const encoder = args[args.indexOf('-c:v') + 1]; tried.push(encoder); if (encoder === 'h264_qsv') throw new Error('no such device'); return encoder === working; }, () => now);
+  assert.deepEqual(await Promise.all([chip.encoder(), chip.encoder()]), ['h264_nvenc', 'h264_nvenc']);
+  assert.deepEqual(tried, ['h264_qsv', 'h264_nvenc']);
+  now = 1e9; await chip.encoder(); assert.equal(tried.length, 2, 'a found chip is not tested again');
+
+  working = 'none'; tried.length = 0; now = 0;
+  const without = new VideoChip(async (args) => { tried.push(args[args.indexOf('-c:v') + 1]); return tried.length > 3 && working === 'h264_amf'; }, () => now);
+  assert.equal(await without.encoder(), null); assert.equal(await without.encoder(), null); assert.equal(tried.length, 3);
+  now = 11 * 60_000; working = 'h264_amf'; assert.equal(await without.encoder(), 'h264_qsv', 'a busy computer gets another chance');
 });
 
 test('finished downloads can be zipped and edited when the storage folder has a second spelling', { timeout: 90_000 }, async (t) => {

@@ -12,8 +12,8 @@ Run on 28–29 December 2026 on Windows 11 with Node 22.18, on branch `audit/ful
 | :--- | :--- | :--- |
 | `npm run lint` | PASS | PASS |
 | `npm run test:audio` | 11 of 11 | 11 of 11 |
-| `npm run test:server` | 14 of 14 | 35 of 35 (21 new) |
-| `npm run test:e2e` (new) | did not exist | 28 of 28 in Chromium |
+| `npm run test:server` | 14 of 14 | 39 of 39 (25 new) |
+| `npm run test:e2e` (new) | did not exist | 29 of 29 in Chromium |
 | `npm run build` | PASS | PASS |
 | `npm audit` | 15 problems (3 critical, 7 high) | 0 |
 | API checks | 31 of 51 | 51 of 51 |
@@ -117,7 +117,7 @@ One or two short public links each, analyze + video + audio, without cookies. Re
 
 | Target | Status | Evidence |
 | :--- | :--- | :--- |
-| Chromium | PASS | 28 of 28 |
+| Chromium | PASS | 29 of 29 |
 | Firefox | PASS | 26 passed, 2 skipped (offline and notch cannot be simulated there) |
 | WebKit (close to Safari) | PASS | 25 passed, 3 skipped (also keyboard-only dialogs) |
 | iPhone 13 profile | PASS | 25 passed, 3 skipped |
@@ -126,7 +126,7 @@ One or two short public links each, analyze + video + audio, without cookies. Re
 | Real iPhone, real Android phone | NOT TESTED | No devices here |
 | Windows 11 server | PASS | Everything above |
 | Linux server | PASS | GitHub Actions on Ubuntu with Python 3.11: lint, build, unit tests, and the browser tests in Chromium and Firefox. Downloads from real sites were not run there |
-| macOS server | PASS | GitHub Actions on a Mac with Python 3.11: lint, build, unit tests, Chromium (28 passed), WebKit (25 passed, 3 skipped). iPhone profile: 24 passed, 3 skipped, and 1 failed because the test expected the wrong file name. That test is corrected and passes in WebKit there; the iPhone profile still has to repeat it. Downloads from real sites were not run there |
+| macOS server | PASS | GitHub Actions on a Mac with Python 3.11: lint, build, unit tests, Chromium (28 passed), WebKit and the iPhone profile (together 50 passed, 6 skipped). Downloads from real sites were not run there |
 | Docker recipe in the README | NOT TESTED | Docker Desktop does not start on this PC. The old recipe used a system whose Python is too old for yt-dlp; corrected, but not run |
 
 ### Layout and accessibility
@@ -206,9 +206,29 @@ Regression tests are in `tests/server-regressions.test.ts`, `tests/server-harden
 | `npm run clean` on Windows | Confirmed, fixed |
 | No browser tests | Added. They run for every pull request on Windows, Linux, and macOS |
 
-## 5. Still open
+## 5. Speed work after the audit (2026-12-29)
+
+Old and new versions ran right after each other on the same PC (i7-12700H, Intel Iris Xe). Its load changed a lot between runs, so these show the direction, not exact gains.
+
+| Measurement | Before | After |
+| :--- | ---: | ---: |
+| Analyze a YouTube link, first one | 6.1 s | 5.0 s |
+| Analyze a YouTube link, later ones | 6.2–6.8 s | 2.9–3.1 s |
+| Small MP3 or video download after its analysis | 9.3–10.3 s | 4.5–4.7 s |
+| 20 s of 1080p H.264, MP4 to MKV with Fast (copied: 37 MB instead of 17 MB) | 4.9 s or more | 0.4 s |
+| 10 s of 1080p VP9 to MP4 with Fast | 3.3–5.1 s | 1.6–3.0 s |
+| 20 s of 1080p to 720p, FFmpeg alone, processor time | about 25 s | about 2 s |
+| Memory for the ready yt-dlp | 0 MB | 53 MB at rest, 68 MB after use, 0 MB after 5 idle minutes |
+
+- **Default conversions** that have to encode take as long as before; the settings did not change.
+- **Checked:** same formats and details as a normal yt-dlp run, cookies, playlists, the checked proxy of shared servers, cancelling, an engine update, a missing video, refused addresses, and a worker that cannot start.
+- **Fallbacks seen working:** a 5120-pixel-wide video that the chip cannot encode was finished by the processor.
+- **Not tested:** NVIDIA and AMD chips, because this PC has neither.
+
+## 6. Still open
 
 1. Douyin, XiaoHongShu, Vimeo, and Reddit with real cookies.
 2. The Docker recipe in the README, and downloads from real sites on Linux and macOS.
 3. A real iPhone and a real Android phone: installing, saving a file, sharing a link to Pullio.
+4. Fast conversions on NVIDIA and AMD graphics chips.
 

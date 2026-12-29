@@ -112,5 +112,5 @@ export function runTool(file: string, args: string[], options: { timeoutMs: numb
   });
 }
 
-function abortError() { return Object.assign(new Error('The request was cancelled.'), { name: 'AbortError' }); }
+export function abortError() { return Object.assign(new Error('The request was cancelled.'), { name: 'AbortError' }); }
 export function isAbortError(error: unknown): boolean { return (error as Error)?.name === 'AbortError'; }

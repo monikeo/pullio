@@ -31,6 +31,25 @@ test('converts files, keeps names in any language, and converts the same file ag
   await expect(app.locator('.converter-row')).toHaveCount(0);
 });
 
+test('offers a fast way to make H.264 videos, and only for those', async ({ app, media }) => {
+  await openTab(app, 'Converter');
+  await addFiles(app, media.mp4);
+  const video = app.locator('.converter-row');
+  await video.getByRole('button', { name: /^Customize format and quality/ }).click();
+  await video.getByRole('button', { name: 'Video Formats' }).click();
+  await video.getByRole('button', { name: /^WEBM/ }).click();
+  await expect(video.getByRole('group', { name: 'Video encoding' })).toHaveCount(0);
+  await video.getByRole('button', { name: /^MKV/ }).click();
+  const choice = video.getByRole('group', { name: 'Video encoding' });
+  await expect(choice.getByRole('button', { name: 'Smaller file' })).toHaveAttribute('aria-pressed', 'true');
+  await choice.getByRole('button', { name: 'Fast' }).click();
+  await expect(video.getByText('Uses the graphics chip if there is one.')).toBeVisible();
+  await video.getByRole('button', { name: 'Done' }).click();
+  const [request] = await Promise.all([app.waitForRequest('**/api/convert/process'), video.getByRole('button', { name: /^Convert / }).click()]);
+  expect(request.postDataJSON().items[0]).toMatchObject({ targetFormat: 'mkv', videoMode: 'fast' });
+  await expect(app.getByRole('link', { name: 'Download' })).toBeVisible({ timeout: 30_000 });
+});
+
 test('removing a file stops its upload', async ({ app, media }) => {
   await openTab(app, 'Converter');
   await app.route('**/api/convert/upload', () => { /* the upload never finishes */ });

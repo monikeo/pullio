@@ -1,6 +1,14 @@
 /** Small browser helpers with fallbacks for plain-HTTP addresses and older browsers. */
 
 /** A random UUID. `crypto.randomUUID` does not exist when Pullio is opened over plain HTTP on a network address. */
+let lastWarmUp = -Infinity;
+/** Ask the server to get yt-dlp ready, because a link is about to be entered. */
+export function warmEngine() {
+  if (performance.now() - lastWarmUp < 60_000) return;
+  lastWarmUp = performance.now();
+  void fetch('/api/engine/warm', { method: 'POST' }).catch(() => {});
+}
+
 export function newId(): string {
   if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
   const bytes = crypto.getRandomValues(new Uint8Array(16));

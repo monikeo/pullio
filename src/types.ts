@@ -110,6 +110,8 @@ export interface ConversionOptions {
   qualityPreset?: string;
   audioBitrate?: string;
   videoResolution?: string;
+  /** MP4, MOV and MKV only: least time, or least space. */
+  videoMode?: 'fast' | 'small';
 }
 
 export interface ConversionItem {
