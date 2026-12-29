@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Add the Pullio button to your browser</title>
+    <style>
+      html { color-scheme: dark; }
+      * { box-sizing: border-box; }
+      body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; background: #030303; color: #f5f5f5; font: 16px/1.55 "Segoe UI", system-ui, sans-serif; }
+      main { width: 100%; max-width: 560px; }
+      h1 { margin: 0 0 8px; font-size: 28px; line-height: 1.2; }
+      p { margin: 0; color: #b8b8b8; }
+      ol { margin: 28px 0; padding: 0; list-style: none; counter-reset: step; display: grid; gap: 20px; }
+      li { counter-increment: step; display: grid; grid-template-columns: 32px 1fr; gap: 14px; }
+      li::before { content: counter(step); width: 32px; height: 32px; border-radius: 50%; border: 1px solid rgb(255 255 255 / 20%); display: grid; place-items: center; font-weight: 700; font-size: 14px; }
+      li strong { display: block; }
+      kbd { font: inherit; font-size: 13px; padding: 1px 7px; border: 1px solid rgb(255 255 255 / 25%); border-radius: 6px; color: #f5f5f5; }
+      #button { display: inline-flex; align-items: center; min-height: 44px; margin-top: 12px; padding: 0 22px; border-radius: 10px; background: #fff; color: #050505; font-weight: 700; text-decoration: none; cursor: grab; }
+      a:focus-visible, button:focus-visible, summary:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+      #hint { min-height: 1.55em; margin-top: 10px; color: #fcd34d; font-size: 14px; }
+      details { border-top: 1px solid rgb(255 255 255 / 12%); padding-top: 14px; }
+      summary { cursor: pointer; font-weight: 600; min-height: 32px; }
+      code { display: block; margin: 12px 0; padding: 12px; border-radius: 8px; background: rgb(255 255 255 / 7%); font: 13px/1.5 Consolas, monospace; overflow-wrap: anywhere; user-select: all; }
+      button { font: inherit; font-weight: 700; font-size: 14px; min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid rgb(255 255 255 / 16%); background: rgb(255 255 255 / 7%); color: inherit; cursor: pointer; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Add the Pullio button to your browser</h1>
+      <p>One click on it sends the page you are on to Pullio.</p>
+      <ol>
+        <li><div><strong>Show the bookmarks bar</strong><p>Press <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>B</kbd></p></div></li>
+        <li><div>
+          <strong>Drag this button to the bar</strong>
+          <a id="button" href="javascript:void(location.href='pullio://offer?url='+encodeURIComponent(location.href))">Download with Pullio</a>
+          <p id="hint" role="status"></p>
+        </div></li>
+        <li><div><strong>Open a video and click the button</strong><p>The first time, your browser asks if it may open Pullio. Allow it.</p></div></li>
+      </ol>
+      <details>
+        <summary>Dragging does not work?</summary>
+        <p>Add any page to your bookmarks. Then edit that bookmark and replace its address with this text:</p>
+        <code id="address"></code>
+        <button type="button" id="copy">Copy the text</button>
+      </details>
+    </main>
+    <script>
+      const button = document.getElementById('button'), hint = document.getElementById('hint'), copy = document.getElementById('copy');
+      const address = document.getElementById('address'); address.textContent = button.getAttribute('href');
+      button.addEventListener('click', (event) => { event.preventDefault(); hint.textContent = 'Hold the button with the mouse and drag it up to the bookmarks bar.'; });
+      copy.addEventListener('click', () => navigator.clipboard.writeText(address.textContent).then(() => { copy.textContent = 'Copied'; }, () => {
+        // Some browsers refuse the clipboard on a local page. Then the text is selected instead.
+        getSelection().selectAllChildren(address); copy.textContent = 'Selected. Press Ctrl+C';
+      }));
+    </script>
+  </body>
+</html>
