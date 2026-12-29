@@ -161,8 +161,7 @@ test('a copied video link is offered, and nothing happens before a click', { tim
   const shell = new FakeShell(temporary(t, 'offer')); t.after(() => shell.dispose()); await shell.start(); await shell.open();
   const post = (address: string, body: unknown = {}) => shell.request(`/api/desktop${address}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const offers = () => shell.messages.filter((message) => message.type === 'offer'); const read = async () => (await shell.request('/api/desktop/offer')).json();
-  // The settings request is answered after everything sent before it.
-  const copy = async (text: unknown) => { shell.send({ type: 'copied', text }); await new Promise((resolve) => setTimeout(resolve, 100)); await post('/settings'); };
+  const copy = async (text: unknown) => { shell.send({ type: 'copied', text }); await shell.settled(); };
   const link = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
 
   await copy(link); assert.equal(offers().length, 0, 'off until someone turns it on'); assert.equal((await shell.request('/api/desktop/offer')).status, 404);
@@ -186,6 +185,7 @@ test('a copied video link is offered, and nothing happens before a click', { tim
 
   await copy('https://www.youtube.com/playlist?list=PLabc'); const list = await read(); assert.deepEqual(list.downloads, {}); assert.notEqual(list.id, first.id);
   shell.messages.length = 0;
+  assert.equal((await fetch(`${shell.url}/api/desktop/offer`, { method: 'POST' })).status, 403, 'only the window can answer');
   assert.equal((await post('/offer', { id: first.id, action: 'close' })).status, 204); assert.equal((await read()).id, list.id, 'an older window cannot close a newer offer');
   assert.equal((await post('/offer', { id: list.id, action: 'format' })).status, 400);
   await post('/offer', { id: list.id, action: 'open' }); await until(() => shell.messages.some((message) => message.type === 'offer-close'), 'closing');

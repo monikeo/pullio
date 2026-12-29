@@ -130,14 +130,14 @@ test('the app gets an update only after its checks, and again right before it in
 
   await start();
   assert.equal((await fetch(`${shell.url}/api/desktop/update/check`, { method: 'POST' })).status, 403, 'only the window can ask');
-  assert.equal((await post('/settings', { autoUpdate: false })).status, 200); shell.messages.length = 0;
+  assert.equal((await post('/settings', { autoUpdate: false })).status, 200); await shell.settled(); shell.messages.length = 0;
   assert.equal((await post('/update/install')).status, 409, 'nothing is ready');
   assert.equal((await post('/update/check')).status, 202);
   await until(async () => (await status()).phase === 'failed', 'the wrong address'); // 99.0.0 has no file on the stand-in yet.
   fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, installer);
   await post('/update/check'); await until(async () => (await status()).phase === 'ready', 'the update');
   await new Promise((resolve) => setTimeout(resolve, 400)); assert.deepEqual(updates(), [], 'without automatic updates, only the person starts it');
-  assert.equal((await post('/update/install')).status, 202);
+  assert.equal((await post('/update/install')).status, 202); await shell.settled();
   assert.deepEqual(updates(), [{ type: 'update', path: file, now: true, hidden: false }]);
 
   await post('/settings', { autoUpdate: true });
