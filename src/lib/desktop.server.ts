@@ -21,7 +21,7 @@ export interface DesktopStart {
   downloads: string;
 }
 
-interface DesktopSettings { folder: string; keepRunning: boolean; trayNoticeShown: boolean; autoUpdate: boolean; smartCopy: boolean }
+interface DesktopSettings { folder: string; keepRunning: boolean; trayNoticeShown: boolean; autoUpdate: boolean; smartCopy: boolean; browserButton: boolean }
 type Reply = { value?: unknown; error?: string };
 /** What the small window next to the clock shows. */
 interface Offer extends MediaPage { id: string; note?: string; at: number }
@@ -79,6 +79,7 @@ export class DesktopConnection {
       keepRunning: saved.keepRunning !== false, trayNoticeShown: saved.trayNoticeShown === true, autoUpdate: saved.autoUpdate !== false,
       // Reading copied text needs a clear yes.
       smartCopy: saved.smartCopy === true,
+      browserButton: saved.browserButton === true,
     };
     this.updater = new Updater({ ...this.updates, version: options.version, directory: path.join(directory, 'updates'), onReady: (version) => void this.offerUpdate(version) });
     this.state = this.cleanState(this.readJson(this.stateFile)) || {};
@@ -151,6 +152,8 @@ export class DesktopConnection {
     else if (message?.type === 'stop') void this.quit(message.update === true);
     else if (message?.type === 'tray-notice-shown') this.update({ trayNoticeShown: true });
     else if (message?.type === 'copied' && this.settings.smartCopy) this.makeOffer(mediaPageIn(message.text));
+    // Any website can try to send a link. The person decides whether Pullio listens.
+    else if (message?.type === 'offer' && !this.settings.browserButton) this.notify('The browser button is off', 'To use it, turn it on in Pullio: Settings, Windows app.');
     else if (message?.type === 'offer') this.makeOffer(sentPage(message.link) || { url: '', label: 'No video on this page', choices: [], note: 'Open the page of one video first, then press the button again.' });
   }
 
@@ -254,7 +257,7 @@ export class DesktopConnection {
     router.get('/', async (_req, res) => {
       const autostart = await this.ask({ type: 'autostart' }, 5000);
       res.setHeader('Cache-Control', 'no-store');
-      res.json({ version: this.options.version, folder: this.settings.folder, keepRunning: this.settings.keepRunning, autoUpdate: this.settings.autoUpdate, smartCopy: this.settings.smartCopy, autostart: autostart.value === true, update: this.updater.status() });
+      res.json({ version: this.options.version, folder: this.settings.folder, keepRunning: this.settings.keepRunning, autoUpdate: this.settings.autoUpdate, smartCopy: this.settings.smartCopy, browserButton: this.settings.browserButton, autostart: autostart.value === true, update: this.updater.status() });
     });
 
     router.get('/update', (_req, res) => { res.setHeader('Cache-Control', 'no-store'); res.json(this.updater.status()); });
@@ -269,10 +272,11 @@ export class DesktopConnection {
     router.use(express.json({ limit: '16kb' }));
 
     router.post('/settings', async (req, res) => {
-      const { keepRunning, autostart, autoUpdate, smartCopy } = req.body || {};
-      if (![keepRunning, autostart, autoUpdate, smartCopy].every((value) => value === undefined || typeof value === 'boolean')) return failure(res, 'Choose on or off.', 400);
+      const { keepRunning, autostart, autoUpdate, smartCopy, browserButton } = req.body || {};
+      if (![keepRunning, autostart, autoUpdate, smartCopy, browserButton].every((value) => value === undefined || typeof value === 'boolean')) return failure(res, 'Choose on or off.', 400);
       if (keepRunning !== undefined) await this.update({ keepRunning });
       if (smartCopy !== undefined) await this.update({ smartCopy });
+      if (browserButton !== undefined) await this.update({ browserButton });
       if (autoUpdate !== undefined) {
         await this.update({ autoUpdate });
         const { phase, next } = this.updater.status();
@@ -285,7 +289,7 @@ export class DesktopConnection {
         current = await this.ask({ type: 'autostart', enabled: autostart }, 10_000);
         if (current.error || current.value !== autostart) return failure(res, 'Windows did not change this setting. Check Settings > Apps > Startup in Windows.', 502);
       }
-      res.json({ keepRunning: this.settings.keepRunning, autoUpdate: this.settings.autoUpdate, smartCopy: this.settings.smartCopy, ...(autostart === undefined ? {} : { autostart }) });
+      res.json({ keepRunning: this.settings.keepRunning, autoUpdate: this.settings.autoUpdate, smartCopy: this.settings.smartCopy, browserButton: this.settings.browserButton, ...(autostart === undefined ? {} : { autostart }) });
     });
 
     router.get('/offer', (_req, res) => {
@@ -306,7 +310,8 @@ export class DesktopConnection {
       res.status(204).end();
     });
 
-    router.post('/bookmark', (_req, res) => { this.send({ type: 'open-bookmark' }); res.status(204).end(); });
+    // Someone who sets the button up wants to use it.
+    router.post('/bookmark', async (_req, res) => { await this.update({ browserButton: true }); this.send({ type: 'open-bookmark' }); res.status(204).end(); });
 
     router.post('/update/check', (_req, res) => { void this.updater.check(); res.status(202).json(this.updater.status()); });
 

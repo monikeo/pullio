@@ -3,6 +3,7 @@ import { FolderOpen, Loader2, MonitorDown } from 'lucide-react';
 import { DesktopSettings, UpdateStatus, desktopRequest, showInFolder } from '../lib/desktop';
 
 const BUTTON = 'px-3 py-2 rounded-[8px] text-xs font-bold min-h-[36px] cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-60';
+const CHECKBOX = 'size-5 accent-[var(--accent)] rounded cursor-pointer shrink-0 disabled:opacity-40';
 
 /** The installed version, and what is new. */
 function UpdateRow({ first }: { first: UpdateStatus }) {
@@ -51,7 +52,7 @@ function UpdateRow({ first }: { first: UpdateStatus }) {
 /** Desktop app only: where files go, and how the app behaves in Windows. */
 export default function DesktopSettingsCard() {
   const [settings, setSettings] = useState<DesktopSettings | null>(null);
-  const [busy, setBusy] = useState<'folder' | 'keepRunning' | 'autostart' | 'autoUpdate' | 'smartCopy' | 'bookmark' | null>(null);
+  const [busy, setBusy] = useState<'folder' | 'keepRunning' | 'autostart' | 'autoUpdate' | 'smartCopy' | 'browserButton' | null>(null);
   const [message, setMessage] = useState<{ text: string; isError?: boolean } | null>(null);
 
   useEffect(() => {
@@ -73,9 +74,13 @@ export default function DesktopSettingsCard() {
     return changed ? 'New files go to this folder. Earlier files stay where they are.' : null;
   });
 
-  const setUpBookmark = () => run('bookmark', async () => { await desktopRequest('/bookmark', {}); return 'The steps are open in your browser.'; });
+  const setUpButton = () => run('browserButton', async () => {
+    await desktopRequest('/bookmark', {});
+    setSettings((value) => value && { ...value, browserButton: true });
+    return 'The browser button is on. The steps to add it are open in your browser.';
+  });
 
-  const toggle = (name: 'keepRunning' | 'autostart' | 'autoUpdate' | 'smartCopy', enabled: boolean) => run(name, async () => {
+  const toggle = (name: 'keepRunning' | 'autostart' | 'autoUpdate' | 'smartCopy' | 'browserButton', enabled: boolean) => run(name, async () => {
     const show = (checked: boolean) => setSettings((value) => value && { ...value, [name]: checked });
     show(enabled);
     try { await desktopRequest('/settings', { [name]: enabled }); } catch (error) { show(!enabled); throw error; }
@@ -104,11 +109,14 @@ export default function DesktopSettingsCard() {
       </div>
 
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="min-w-0">
-          <h4 className="text-xs font-bold text-white">Browser button</h4>
-          <p className="text-[11px] text-gray-400 mt-0.5 leading-snug">Add Pullio to your bookmarks bar, and send it the page you are on with one click</p>
+        <label htmlFor="browser-button" className="min-w-0 cursor-pointer">
+          <span className="text-xs font-bold text-white block">Browser button</span>
+          <span className="text-[11px] text-gray-400 block mt-0.5 leading-snug">Send the page you are on to Pullio with one click in your bookmarks bar. When this is off, Pullio ignores that click.</span>
+        </label>
+        <div className="flex items-center justify-between gap-3 shrink-0 min-h-11">
+          <button type="button" disabled={!settings || busy !== null} onClick={() => void setUpButton()} className={`${BUTTON} bg-white/5 hover:bg-white/10 border border-white/10 text-neutral-200`}>Set it up</button>
+          <input id="browser-button" type="checkbox" checked={settings?.browserButton ?? false} disabled={!settings || busy !== null} onChange={(event) => void toggle('browserButton', event.target.checked)} className={CHECKBOX} />
         </div>
-        <button type="button" disabled={!settings || busy !== null} onClick={() => void setUpBookmark()} className={`${BUTTON} shrink-0 bg-white/5 hover:bg-white/10 border border-white/10 text-neutral-200`}>Set it up</button>
       </div>
 
       {([
@@ -122,8 +130,7 @@ export default function DesktopSettingsCard() {
             <span className="text-xs font-bold text-white block">{title}</span>
             <span className="text-[11px] text-gray-400 block mt-0.5 leading-snug">{help}</span>
           </span>
-          <input type="checkbox" checked={settings?.[name] ?? false} disabled={!settings || busy !== null} onChange={(event) => void toggle(name, event.target.checked)}
-            className="size-5 accent-[var(--accent)] rounded cursor-pointer shrink-0 disabled:opacity-40" />
+          <input type="checkbox" checked={settings?.[name] ?? false} disabled={!settings || busy !== null} onChange={(event) => void toggle(name, event.target.checked)} className={CHECKBOX} />
         </label>
       ))}
 

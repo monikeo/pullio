@@ -152,8 +152,8 @@ The same Pullio in its own window, for 64-bit Windows 10 (version 1803 or later)
 - **Files**: Finished downloads and conversions are saved to `Downloads\Pullio`. Choose another folder in **Settings → Windows app**. **Show in folder** opens the file's place.
 - **Runs in the background**: Closing the window keeps downloads going; Pullio stays next to the clock. Turn this off, or start Pullio with Windows, in the same settings.
 - **Smart copy**: Turn it on in **Settings → Windows app**. Then copy the link of a video, post, or track in any browser, and a small window next to the clock offers **Video**, **Audio**, or **Open in Pullio**. It goes away by itself. This works for the [supported platforms](#supported-platforms-matrix), while Pullio is running.
-- **Browser button**: **Set it up** in the same settings shows how to add Pullio to your bookmarks bar. One click there sends the page you are on to the same small window. It works on any website and also starts Pullio. The browser asks for permission the first time.
-- **Links**: Other programs can use `pullio://open?url=<encoded link>` to open a link in Pullio, or `pullio://offer?url=<encoded link>` for the small window. Neither downloads anything without a click.
+- **Browser button**: **Set it up** in the same settings turns it on and shows how to add Pullio to your bookmarks bar. One click there sends the page you are on to the same small window. It works on any website and also starts Pullio. The browser asks for permission the first time. Turn it off there at any time; Pullio then ignores the button and only says that it is off.
+- **Links**: Other programs can use `pullio://open?url=<encoded link>` to open a link in Pullio, or `pullio://offer?url=<encoded link>` for the small window while the browser button is on. Neither downloads anything without a click.
 - **Fast conversions** are the default in the app. The web version keeps **Smaller file**.
 - **Your data** is in `%LOCALAPPDATA%\io.github.monikeo.pullio`. Uninstalling keeps downloaded files.
 

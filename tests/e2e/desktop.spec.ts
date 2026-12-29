@@ -88,7 +88,9 @@ test('links from other programs and saved files are announced', async ({ win }) 
 
 /** The small window next to the clock, with a page that was sent to it. */
 const openOffer = async (page: Page, shell: FakeShell, link = DEMO.video) => {
-  shell.messages.length = 0; shell.send({ type: 'offer', link }); await expect.poll(() => shell.messages.map((message) => message.type)).toEqual(['offer']); shell.messages.length = 0;
+  const next = async (type: string) => { await expect.poll(() => shell.messages.map((message) => message.type)).toEqual([type]); shell.messages.length = 0; };
+  shell.messages.length = 0; await page.request.post(`${shell.url}/api/desktop/settings`, { data: { browserButton: true } }); await next('settings');
+  shell.send({ type: 'offer', link }); await next('offer');
   await page.setViewportSize({ width: 360, height: 176 }); await page.goto(`${shell.url}/desktop/start?key=${shell.secret}&offer=1`);
 };
 const fits = (page: Page) => page.evaluate(() => [document.documentElement.scrollWidth - innerWidth, document.documentElement.scrollHeight - innerHeight].every((extra) => extra <= 0));
@@ -116,10 +118,12 @@ test('the small window explains problems, and closes by itself when nobody uses 
   await openOffer(win, shell, 'https://www.youtube.com/'); await expect(win.getByRole('dialog', { name: 'No video on this page' })).toContainText('Open the page of one video first'); await expect(win.getByRole('button')).toHaveCount(1);
 });
 
-test('Smart copy is off at first, and the open page shows what the small window added', async ({ win, shell }) => {
+test('Smart copy and the browser button have switches, and the open page shows what the small window added', async ({ win, shell }) => {
   await openTab(win, 'Settings'); const card = win.getByRole('region', { name: 'Windows app' }); const box = card.getByLabel('Smart copy');
   await expect(box).toBeEnabled(); await expect(box).not.toBeChecked(); await box.check(); await expect.poll(() => shell.messages.find((message) => message.type === 'settings')?.smartCopy).toBe(true);
-  await card.getByRole('button', { name: 'Set it up' }).click(); await expect(card.getByRole('status').filter({ hasText: 'open in your browser' })).toBeVisible(); expect(shell.messages.some((message) => message.type === 'open-bookmark')).toBe(true);
+  await card.getByRole('button', { name: 'Set it up' }).click(); await expect(card.getByRole('status').filter({ hasText: 'open in your browser' })).toBeVisible(); await expect.poll(() => shell.messages.some((message) => message.type === 'open-bookmark')).toBe(true);
+  const button = card.getByLabel('Browser button'); await expect(button).toBeChecked(); await button.uncheck(); await expect(button).toBeEnabled(); await expect(button).not.toBeChecked();
+  shell.send({ type: 'offer', link: DEMO.video }); await expect.poll(() => shell.messages.some((message) => message.type === 'notify' && message.title === 'The browser button is off')).toBe(true); expect(shell.messages.some((message) => message.type === 'offer')).toBe(false);
   await openTab(win, 'Transfers'); await expect(win.locator('.transfer-card')).toHaveCount(0);
   await shell.open(); const added = await shell.request('/api/queue/direct', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: DEMO.video, type: 'video', background: true, filenameTemplate: '{title}' }) }); expect(added.status).toBe(200);
   await win.evaluate(() => window.dispatchEvent(new CustomEvent('pullio-transfers')));

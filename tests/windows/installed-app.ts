@@ -121,6 +121,16 @@ await check('Smart copy offers a copied link next to the clock, and leaves every
   same(windowState(), 'hidden', 'the window'); return `after ${seconds} s, ${right} and ${bottom} pixels from the corner`;
 });
 
+await check('The browser button is off until someone sets it up, and the steps open in the browser', async () => {
+  // On a new computer, Edge first asks about colors and an account, in front of every page.
+  execFileSync('reg.exe', ['add', 'HKLM\\Software\\Policies\\Microsoft\\Edge', '/v', 'HideFirstRunExperience', '/t', 'REG_DWORD', '/d', '1', '/f'], { stdio: 'ignore' });
+  await showWindow(); const win = await page(); await openTab(win, 'Settings'); const box = win.getByLabel('Browser button'); await until('the settings', () => box.isEnabled()); same(await box.isChecked(), false, 'the browser button at first');
+  openLink(`pullio://offer?url=${encodeURIComponent(VIDEO)}`); await sleep(2500); same(offerState(), 'none', 'the small window while the button is off');
+  await win.getByRole('button', { name: 'Set it up' }).click(); const shown = `Get-Process | Where-Object { $_.MainWindowTitle -like '*Pullio button*' }`;
+  const name = await until('the page in a browser', () => powershell(`(${shown}).Name`), 45_000); picture('bookmark'); powershell(`${shown} | ForEach-Object { $_.CloseMainWindow() }`);
+  same(await box.isChecked(), true, 'the browser button after setting it up'); return name;
+});
+
 await check('The browser button offers the open page in Edge and Chrome', async () => {
   const code = /href="javascript:([^"]+)"/.exec(fs.readFileSync(path.join(program, 'core', 'bookmark.html'), 'utf8'))![1]; const versions: string[] = [];
   for (const [channel, policies, id] of [['msedge', 'Microsoft\\Edge', 'aaaaaaaaaaa'], ['chrome', 'Google\\Chrome', 'bbbbbbbbbbb']]) {
@@ -181,12 +191,6 @@ await check('The browser button starts Pullio, which then shows only the small w
   await openTab(win, 'Settings'); await until('Smart copy after a restart', () => win.getByLabel('Smart copy').isChecked(), 5000); return `${seconds} s`;
 });
 
-await check('The steps for the browser button open in the browser', async () => {
-  // On a new computer, Edge first asks about colors and an account, in front of every page.
-  execFileSync('reg.exe', ['add', 'HKLM\\Software\\Policies\\Microsoft\\Edge', '/v', 'HideFirstRunExperience', '/t', 'REG_DWORD', '/d', '1', '/f'], { stdio: 'ignore' });
-  const win = await page(); await openTab(win, 'Settings'); await win.getByRole('button', { name: 'Set it up' }).click(); const shown = `Get-Process | Where-Object { $_.MainWindowTitle -like '*Pullio button*' }`;
-  const name = await until('the page in a browser', () => powershell(`(${shown}).Name`), 45_000); picture('bookmark'); powershell(`${shown} | ForEach-Object { $_.CloseMainWindow() }`); return name;
-});
 
 await check('A stopped server is started again, and the window follows', async () => {
   await page(); await disconnect(); powershell('Stop-Process -Name pullio-core -Force'); await sleep(1500);
