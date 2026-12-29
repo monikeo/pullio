@@ -2,8 +2,16 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import AppErrorBoundary from './components/AppErrorBoundary';
-import { MotionConfig } from 'motion/react';
 import './index.css';
+
+// After an update, an open page can ask for a code file that no longer exists. Load the new version once.
+window.addEventListener('vite:preloadError', (event) => {
+  const last = Number(sessionStorage.getItem('pullio_reloaded_at') || 0);
+  if (!navigator.onLine || Date.now() - last < 60_000) return;
+  event.preventDefault();
+  sessionStorage.setItem('pullio_reloaded_at', String(Date.now()));
+  window.location.reload();
+});
 
 // Register Service Worker for PWA (production only to prevent dev HMR refresh loops)
 if ('serviceWorker' in navigator) {
@@ -29,9 +37,7 @@ if ('serviceWorker' in navigator) {
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <AppErrorBoundary>
-      <MotionConfig reducedMotion="user">
-        <App />
-      </MotionConfig>
+      <App />
     </AppErrorBoundary>
   </StrictMode>,
 );

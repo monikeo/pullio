@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { useShallow } from 'zustand/react/shallow';
 import { 
   ProviderType, VideoMetadata, DownloadState, DownloadHistoryItem, UserPreferences,
   ConversionItem, TargetMediaFormat 
@@ -23,7 +24,8 @@ interface AppState {
   downloadNotice: string | null;
   duplicateJobId: string | null;
   recoverDownloads: () => Promise<void>;
-  acceptDownloadResponse: (data: any) => void;
+  /** Add a queued transfer from a server response. Opens the Transfers tab unless `open` is false. */
+  acceptDownloadResponse: (data: any, options?: { open?: boolean }) => void;
   downloadAnotherCopy: (jobId: string) => Promise<void>;
   dismissDownloadNotice: () => void;
 
@@ -75,21 +77,38 @@ import { sanitizeHistoryItem, sanitizeUserPreferences } from '../lib/security';
 import type { AudioStudioSource } from '../lib/audioEnhancement';
 import { DOWNLOAD_STAGE_LABELS, DownloadStage } from '../lib/downloads';
 import { notifyInBackground } from '../lib/notifications';
+import { startFileDownload } from '../lib/browser';
 
 let recoveryRequest: Promise<void> | null = null;
+let reconnectAttempts = 0;
 const dismissedDownloadIds = new Set<string>();
 const autoSavedDownloadIds = new Set<string>();
 
+// Transfers that were already written to the history once. The server keeps finished transfers for a day,
+// so without this list an item removed from the history would come back with the next queue refresh.
+const RECORDED_KEY = 'pullio_history_recorded';
+const recordedDownloadIds = new Set<string>((() => {
+  try { const ids = JSON.parse(localStorage.getItem(RECORDED_KEY) || '[]'); return Array.isArray(ids) ? ids.filter((id) => typeof id === 'string') : []; } catch { return []; }
+})());
+function markRecorded(jobId: string) {
+  if (recordedDownloadIds.has(jobId)) return;
+  recordedDownloadIds.add(jobId);
+  // The server holds at most 500 transfers, so older IDs can never be sent again.
+  for (const id of recordedDownloadIds) { if (recordedDownloadIds.size <= 1000) break; recordedDownloadIds.delete(id); }
+  try { localStorage.setItem(RECORDED_KEY, JSON.stringify([...recordedDownloadIds])); } catch {}
+}
+
 function rememberCompletedDownload(job: DownloadState, autoSave = false) {
   const store = useAppStore.getState();
-  if (!store.downloadHistory.some(item => item.jobId === job.jobId)) store.addToHistory({
+  if (!recordedDownloadIds.has(job.jobId) && !store.downloadHistory.some(item => item.jobId === job.jobId)) store.addToHistory({
     id: job.jobId, jobId: job.jobId, url: job.url || '', title: job.title || 'Downloaded media', thumbnail: job.thumbnail || '',
     provider: job.provider || 'generic', format: job.format || 'Best', type: job.type || 'video', fileSize: job.fileSize || 'Complete',
-    timestamp: job.updatedAt || Date.now(), downloadUrl: `/api/files/${job.jobId}`,
+    timestamp: job.updatedAt || Date.now(), downloadUrl: `/api/files/${job.jobId}`, container: job.targetContainer,
   });
+  markRecorded(job.jobId);
   if (autoSave && !autoSavedDownloadIds.has(job.jobId) && Object.keys(store.activeJobs).length <= 1) {
     autoSavedDownloadIds.add(job.jobId);
-    const link = document.createElement('a'); link.href = `/api/files/${job.jobId}`; link.download = ''; document.body.appendChild(link); link.click(); link.remove();
+    startFileDownload(`/api/files/${job.jobId}`);
   }
 }
 
@@ -226,12 +245,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     })();
     return recoveryRequest;
   },
-  acceptDownloadResponse: (data) => {
+  acceptDownloadResponse: (data, { open = true } = {}) => {
     const job = stateFromServer(data?.job);
     if (!job || job.jobId !== data.jobId) throw new Error('The server did not return valid transfer details. Restart the updated Pullio server and retry.');
-    set({ activeJobs: { ...get().activeJobs, [job.jobId]: job }, activeJobId: job.jobId, downloadState: job, activeTab: 'transfers',
-      ...(data.duplicate ? { downloadNotice: `This media and format are already ${job.status === 'completed' ? 'downloaded' : 'in your queue'}. The existing transfer was opened.`, duplicateJobId: job.jobId } : {}) });
-    get().setActiveTab('transfers');
+    set({ activeJobs: { ...get().activeJobs, [job.jobId]: job }, activeJobId: job.jobId, downloadState: job,
+      ...(data.duplicate && open ? { downloadNotice: `This media and format are already ${job.status === 'completed' ? 'downloaded' : 'in your queue'}. The existing transfer was opened.`, duplicateJobId: job.jobId } : {}) });
+    if (open) get().setActiveTab('transfers');
     if (job.status === 'completed') rememberCompletedDownload(job, !data.duplicate);
     const ws = get().ensureWebSocketConnected();
     if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'subscribe', jobId: job.jobId }));
@@ -273,7 +292,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   setBatchTargetFormat: (format, qualityPreset) => {
     set({
       conversionQueue: get().conversionQueue.map((item) => {
-        if (item.status === 'converting' || item.status === 'uploading') return item;
+        // Finished and running files keep the format they were made with.
+        if (item.status !== 'idle' && item.status !== 'failed') return item;
         const preset = qualityPreset || item.options.qualityPreset;
         const audioBitrate = ['320k', '256k', '192k', '128k'].includes(preset || '')
           ? preset
@@ -371,6 +391,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ wsInstance: ws });
 
     ws.onopen = () => {
+      reconnectAttempts = 0;
       void get().recoverDownloads();
       // Re-subscribe to all currently active or pending jobs
       const currentActive = get().activeJobs;
@@ -439,6 +460,14 @@ export const useAppStore = create<AppState>((set, get) => ({
           }
         }
 
+        // The server no longer knows this conversion (it restarted), so it can never report progress again.
+        if (message.type === 'convert-missing' && typeof message.jobId === 'string') {
+          const item = get().conversionQueue.find((entry) => entry.id === message.jobId);
+          if (item && (item.status === 'queued' || item.status === 'converting')) {
+            get().updateConversionItem(item.id, { status: 'failed', uploadId: undefined, speed: '', eta: '', error: 'The server restarted before this conversion finished. Convert it again.' });
+          }
+        }
+
         if (message.type === 'convert-progress' && message.job) {
           const { jobId: convJobId, status, progress, speed, eta, error, outputFileName, outputFileSize, downloadUrl } = message.job;
           const previous = get().conversionQueue.find((item) => item.id === convJobId || item.uploadId === convJobId);
@@ -477,9 +506,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         (item) => item.status === 'queued' || item.status === 'converting'
       );
       if (pending.length > 0 || pendingConversions) {
+        // Wait longer after each failed try, so an unreachable server does not cost battery and bandwidth.
+        const wait = Math.min(30_000, 1500 * 2 ** reconnectAttempts++) * (0.8 + Math.random() * 0.4);
         setTimeout(() => {
             if (get().wsInstance === null) get().ensureWebSocketConnected();
-        }, 1500);
+        }, wait);
       }
     };
 
@@ -702,3 +733,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
   }
 }));
+
+type AppStoreState = ReturnType<typeof useAppStore.getState>;
+
+/** Read only the named parts of the store, so a component does not re-render for every progress message. */
+export function useAppState<K extends keyof AppStoreState>(...keys: K[]): Pick<AppStoreState, K> {
+  return useAppStore(useShallow((state) => Object.fromEntries(keys.map((key) => [key, state[key]])) as Pick<AppStoreState, K>));
+}

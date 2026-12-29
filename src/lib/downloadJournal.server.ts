@@ -5,7 +5,7 @@ import type { DownloadRecord } from './downloads';
 export interface DownloadSnapshot { version: 1; maxConcurrentDownloads: number; jobs: DownloadRecord[] }
 
 export class DownloadJournal {
-  private pending: string | null = null;
+  private pending: (() => DownloadSnapshot) | null = null;
   private writing: Promise<void> | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
   error: string | null = null;
@@ -26,15 +26,16 @@ export class DownloadJournal {
       return null;
     }
   }
-  save(snapshot: DownloadSnapshot) {
-    this.pending = JSON.stringify(snapshot);
+  /** Pass a function to read the newest state once, at the moment it is written. */
+  save(snapshot: DownloadSnapshot | (() => DownloadSnapshot)) {
+    this.pending = typeof snapshot === 'function' ? snapshot : () => snapshot;
     if (!this.timer) this.timer = setTimeout(() => { this.timer = undefined; void this.flush(); }, 200);
   }
   async flush(): Promise<void> {
     clearTimeout(this.timer); this.timer = undefined;
     if (this.writing) { await this.writing; if (this.pending && !this.error) return this.flush(); return; }
     if (!this.pending) return;
-    const content = this.pending; this.pending = null;
+    const source = this.pending; const content = JSON.stringify(source()); this.pending = null;
     this.writing = (async () => {
       try {
         await fs.mkdir(path.dirname(this.file), { recursive: true, mode: 0o700 });
@@ -43,7 +44,7 @@ export class DownloadJournal {
         await fs.rename(temporary, this.file);
         this.error = null;
       } catch {
-        if (!this.pending) this.pending = content;
+        if (!this.pending) this.pending = source;
         this.error = 'Queue recovery could not be saved. Check the server storage and permissions.';
       }
     })();

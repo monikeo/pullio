@@ -11,8 +11,9 @@ export const ALLOWED_MEDIA_EXTENSIONS = new Set([
 
 /** Dangerous extensions that must never be processed */
 export const DANGEROUS_EXTENSIONS = new Set([
-  'exe', 'bat', 'cmd', 'sh', 'bash', 'bin', 'msi', 'com', 'scr', 'pif',
-  'php', 'php3', 'php4', 'php5', 'phtml', 'asp', 'aspx', 'jsp', 'cgi', 'pl',
+  // `.com` and `.pl` are absent: names like "song-site.com.mp3" are common, and the last extension decides the type.
+  'exe', 'bat', 'cmd', 'sh', 'bash', 'bin', 'msi', 'scr', 'pif',
+  'php', 'php3', 'php4', 'php5', 'phtml', 'asp', 'aspx', 'jsp', 'cgi',
   // `.ts` is deliberately absent: it is also the MPEG transport-stream video container.
   'js', 'jsx', 'tsx', 'mjs', 'cjs', 'html', 'htm', 'xhtml', 'svg',
   'vbs', 'vbe', 'wsf', 'wsh', 'ps1', 'psm1', 'jar', 'apk', 'iso', 'dll'
@@ -94,14 +95,17 @@ export function sanitizeFilename(rawName: string | null | undefined): string {
     .split('/')
     .pop() || 'media_file';
   
-  // Remove null bytes and control chars
-  clean = clean.replace(/[\x00-\x1f\x7f]/g, '');
-  // Replace unsafe shell/filesystem characters with underscores
-  clean = clean.replace(/[^a-zA-Z0-9._-]/g, '_');
+  // Remove control characters and the invisible marks that can reverse how a name is shown
+  clean = clean.normalize('NFC').replace(/[\x00-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '');
+  // Replace characters that file systems reject. Letters of every language stay as they are.
+  clean = clean.replace(/[<>:"|?*]/g, '_').trim();
   // Avoid leading dots (hidden files)
   clean = clean.replace(/^\.+/, '');
 
-  return clean.slice(0, 120) || 'media_file';
+  // Shorten long names without losing the extension
+  const extension = clean.match(/\.[a-zA-Z0-9]{1,5}$/)?.[0] || '';
+  const name = [...clean.slice(0, clean.length - extension.length)].slice(0, 120 - extension.length).join('');
+  return `${name}${extension}` || 'media_file';
 }
 
 /**
@@ -182,6 +186,7 @@ export function sanitizeHistoryItem(raw: any): DownloadHistoryItem | null {
     : Date.now();
 
   const jobId = typeof raw.jobId === 'string' && raw.jobId ? raw.jobId.slice(0, 64) : id;
+  const container = typeof raw.container === 'string' && /^[a-z0-9]{2,5}$/i.test(raw.container) ? raw.container.toLowerCase() : undefined;
 
   return {
     id,
@@ -195,6 +200,7 @@ export function sanitizeHistoryItem(raw: any): DownloadHistoryItem | null {
     format,
     fileSize,
     timestamp,
+    ...(container ? { container } : {}),
   };
 }
 

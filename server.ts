@@ -1,14 +1,12 @@
 import express from "express";
 import path from "path";
 import fs from "fs";
-import { createServer as createViteServer } from "vite";
 import http from "http";
 import os from "os";
 import { WebSocketServer, WebSocket } from "ws";
 import crypto from "crypto";
 import https from "https";
-import { execFile, spawn } from "child_process";
-import { promisify } from "util";
+import type { ChildProcess } from "child_process";
 import ffmpegPath from "ffmpeg-static";
 import multer from "multer";
 import { AudioEnhancementSettings, AudioExportFormat, buildAudioEnhancementFilters, buildAudioCleanupFilters, getAudioEncoderArgs, validateAudioEnhancement, validateAudioExport } from "./src/lib/audioEnhancement";
@@ -22,12 +20,20 @@ import { detectProviderFromUrl, providerFromExtractor } from './src/lib/provider
 import { assertPublicMediaUrl, isValidMediaUrl, publicOnlyLookup } from './src/lib/netSafety.server';
 import { createApiRequestGuard, isAllowedUpgrade } from './src/lib/requestGuard.server';
 import { MediaEngine } from './src/lib/engine.server';
-import { downloadSubtitle, isValidSubtitleLanguage, selectSubtitleTracks } from './src/lib/subtitles.server';
-import { buildMediaFormatList } from './src/lib/mediaFormats.server';
-import { classifyMediaError } from './src/lib/mediaErrors.server';
+import { downloadSubtitle, isValidSubtitleLanguage } from './src/lib/subtitles.server';
+import { classifyMediaError, withoutServerDetails } from './src/lib/mediaErrors.server';
 import { extractMediaUrlFromText, normalizeMediaUrl } from './src/lib/mediaUrls';
+import { AnalysisPool, MediaSummary, isPlaylistUrl, parseFirstJson, platformArgs, summarizeMedia } from './src/lib/analysis.server';
+import { detectMediaFile, preferMp4Audio, shortQuality } from './src/lib/mediaFormats.server';
+import { AUDIO_TARGETS, MediaProbe, buildConversionArgs, conversionErrorMessage, lowerPriority, parseMediaProbe } from './src/lib/conversion.server';
+import { CookieLeases } from './src/lib/cookieLease.server';
+import { EgressProxy, needsEgressProxy } from './src/lib/egressProxy.server';
+import { isAbortError, removeStaleToolFolders, removeToolFolder, runTool, spawnTool, stopAllProcesses, stopProcessTree } from './src/lib/processes.server';
+import { contentSecurityPolicy, createClientHandler } from './src/lib/staticFiles.server';
 
-const execFileAsync = promisify(execFile);
+// Optional settings from .env; variables that are already set keep their value.
+try { process.loadEnvFile(path.join(process.cwd(), '.env')); } catch {}
+
 const APP_VERSION = (() => {
   try { return JSON.parse(fs.readFileSync(path.join(process.cwd(), 'package.json'), 'utf8')).version || '0.0.0'; } catch { return '0.0.0'; }
 })();
@@ -323,9 +329,12 @@ function getCookiesSummary() {
   }
 }
 
+/** Settings for one yt-dlp run. Call `release` when the process has finished. */
+interface EngineRun { args: string[]; release: (succeeded: boolean) => Promise<void> }
+
 /** Use yt-dlp's native extractor defaults and a supported JS runtime for YouTube challenges. */
-function getYtDlpRuntimeArgs(): string[] {
-  const args: string[] = [];
+async function prepareEngineRun(url: string): Promise<EngineRun> {
+  const args = platformArgs(detectProviderFromUrl(url));
   const nodeMajorVersion = Number(process.versions.node.split(".")[0]);
 
   // yt-dlp requires Node 22+ for its YouTube EJS challenge solver. Pass the
@@ -334,40 +343,56 @@ function getYtDlpRuntimeArgs(): string[] {
     args.push("--js-runtimes", `node:${process.execPath}`);
   }
 
-  if (fs.existsSync(COOKIES_FILE)) {
-    sanitizeExistingCookiesFile();
-    args.push("--cookies", COOKIES_FILE);
-  }
+  if (egressProxy.url) args.push("--proxy", egressProxy.url);
 
-  return args;
+  sanitizeExistingCookiesFile();
+  const cookies = await cookieLeases.lease();
+  return { args: [...args, ...cookies.args], release: cookies.release };
 }
 
-/** Fetch video metadata and formats, retrying network failures over IPv4 once. */
-async function getYtDlpInfo(url: string, retry = 0): Promise<any> {
+const egressProxy = new EgressProxy();
+const NETWORK_FAILURE = /econnreset|econnrefused|ehostunreach|enetunreach|eai_again|etimedout|socket hang up|network is unreachable|timed out|getaddrinfo failed|10054|10060/i;
+const analysisPool = new AnalysisPool<MediaSummary>();
+const playlistPool = new AnalysisPool<{ playlist: any } | { single: MediaSummary }>({ limit: 2, maxWaiting: 12 });
+
+/** Run yt-dlp in a read-only mode and return its first JSON document, retrying network failures over IPv4 once. */
+async function readEngineJson(url: string, args: string[], limits: { timeoutMs: number; maxBytes: number }, signal: AbortSignal, retry = 0): Promise<any> {
   await mediaEngine.waitForIdle();
-  const args = [
-    "--dump-json",
-    "--no-playlist",
-    "--no-warnings",
-    "--retries", "3",
-    "--fragment-retries", "3",
-    "--socket-timeout", "30",
-    ...(retry > 0 ? ["--force-ipv4"] : []),
-    ...getYtDlpRuntimeArgs(),
-    url,
-  ];
+  const run = await prepareEngineRun(url);
+  let succeeded = false;
   try {
-    const { stdout } = await execFileAsync(YT_DLP_PATH, args, { timeout: 90000, maxBuffer: 15 * 1024 * 1024 });
-    return JSON.parse(stdout.trim());
+    const { stdout } = await runTool(YT_DLP_PATH, [
+      ...args, "--no-warnings", "--retries", "3", "--fragment-retries", "3", "--socket-timeout", "30",
+      ...(retry > 0 ? ["--force-ipv4"] : []), ...run.args, "--", url,
+    ], { ...limits, signal });
+    succeeded = true;
+    return parseFirstJson(stdout);
   } catch (err: any) {
-    const errorText = `${err?.code || ''} ${err?.message || ''} ${err?.stderr || ''}`.toLowerCase();
-    const isNetworkFailure = /econnreset|econnrefused|ehostunreach|enetunreach|eai_again|etimedout|socket hang up|network is unreachable/.test(errorText);
-    if (retry < 1 && isNetworkFailure) {
-      log.warn("YT-DLP", `Analysis attempt ${retry + 1} failed for ${url}. Retrying over IPv4...`, err.message);
-      return getYtDlpInfo(url, retry + 1);
+    if (retry < 1 && !isAbortError(err) && NETWORK_FAILURE.test(String(err?.stderr || ''))) {
+      log.warn("YT-DLP", `Analysis attempt ${retry + 1} failed for ${url}. Retrying over IPv4...`);
+      await run.release(false);
+      return readEngineJson(url, args, limits, signal, retry + 1);
     }
     throw err;
+  } finally {
+    await run.release(succeeded);
   }
+}
+
+/** Metadata and formats for one video. Repeated requests within a few minutes reuse the result. */
+function analyzeMedia(url: string, signal?: AbortSignal): Promise<MediaSummary> {
+  return analysisPool.run(url, async (running) => summarizeMedia(
+    await readEngineJson(url, ["--dump-json", "--no-playlist", "--playlist-items", "1"], { timeoutMs: 90_000, maxBytes: 15 * 1024 * 1024 }, running)
+  ), signal);
+}
+
+function forgetAnalyses() { analysisPool.clear(); playlistPool.clear(); }
+
+/** Aborts when the client goes away before its answer is ready. */
+function clientSignal(res: express.Response): AbortSignal {
+  const controller = new AbortController();
+  res.once('close', () => { if (!res.writableEnded) controller.abort(); });
+  return controller.signal;
 }
 
 /** Get the yt-dlp format selection argument based on selected quality and media type */
@@ -455,68 +480,30 @@ function getYtDlpFormatArg(itag: string | number, type: 'video' | 'audio'): stri
   return 'bestvideo+bestaudio/best';
 }
 
-/** Check if a given URL is a playlist, album, collection, or showcase */
-function isPlaylistUrl(url: string, provider: string): boolean {
-  const lower = url.toLowerCase();
-  return (
-    lower.includes("list=") ||
-    lower.includes("playlist") ||
-    lower.includes("album") ||
-    lower.includes("showcase/") ||
-    lower.includes("channels/") ||
-    lower.includes("medialist") ||
-    lower.includes("collectiondetail") ||
-    lower.includes("seriesdetail") ||
-    (lower.includes("pinterest.com") && lower.includes("/boards/")) ||
-    (lower.includes("soundcloud.com") && lower.includes("/sets/"))
-  );
-}
-
-/** Fetch playlist metadata and entries, retrying network failures over IPv4 once. */
-async function getYtDlpPlaylistInfo(url: string, retry = 0): Promise<any> {
-  const listMatch = url.match(/[?&]list=([^&#]+)/);
-  const isYouTube = url.includes("youtube.com") || url.includes("youtu.be");
-  const targetUrl = (listMatch && isYouTube) ? `https://www.youtube.com/playlist?list=${listMatch[1]}` : url;
-  await mediaEngine.waitForIdle();
-
-  const args = [
-    "--dump-single-json",
-    "--flat-playlist",
-    "--yes-playlist",
-    "--no-warnings",
-    "--retries", "3",
-    "--fragment-retries", "3",
-    "--socket-timeout", "30",
-    ...(retry > 0 ? ["--force-ipv4"] : []),
-    ...getYtDlpRuntimeArgs(),
-    targetUrl,
-  ];
-  try {
-    const { stdout } = await execFileAsync(YT_DLP_PATH, args, { timeout: 120000, maxBuffer: 30 * 1024 * 1024 });
-    return JSON.parse(stdout.trim());
-  } catch (err: any) {
-    if (retry < 1) {
-      log.warn("YT-DLP", `Playlist extraction attempt ${retry + 1} failed for ${targetUrl}. Retrying over IPv4...`, err.message);
-      return getYtDlpPlaylistInfo(url, retry + 1);
+/** Fetch a playlist's entries, or the details of the video when the link turns out to be a single one. */
+function analyzePlaylist(url: string, signal?: AbortSignal): Promise<{ playlist: any } | { single: MediaSummary }> {
+  const parsed = new URL(url);
+  const list = parsed.searchParams.get('list');
+  const target = list && detectProviderFromUrl(url) === 'youtube' ? `https://www.youtube.com/playlist?list=${encodeURIComponent(list)}` : url;
+  return playlistPool.run(target, async (running) => {
+    const info = await readEngineJson(target, ["--dump-single-json", "--flat-playlist", "--yes-playlist"], { timeoutMs: 120_000, maxBytes: 30 * 1024 * 1024 }, running);
+    if (Array.isArray(info?.entries)) {
+      if (!info.entries.length) throw new Error('This playlist is empty, private, or no longer available.');
+      return { playlist: info };
     }
-    throw err;
-  }
+    return { single: summarizeMedia(info) };
+  }, signal);
 }
 
-/** Helper to clean up any files associated with a jobId (e.g., partial or failed downloads) */
-function cleanJobFiles(jobId: string) {
-  try {
-    const downloadsDir = DOWNLOADS_DIR;
-    if (!fs.existsSync(downloadsDir)) return;
-    const files = fs.readdirSync(downloadsDir);
-    files.forEach(f => {
-      if (f.startsWith(`${jobId}.`) && !archiveInputs.has(path.join(downloadsDir, f))) {
-        fs.unlinkSync(path.join(downloadsDir, f));
-      }
-    });
-  } catch (err) {
-    console.error(`Error cleaning up files for job ${jobId}:`, err);
-  }
+/** Remove every file of the given jobs (finished, partial, or failed downloads) in one pass. */
+async function cleanJobFiles(jobIds: string[]) {
+  const wanted = new Set(jobIds);
+  const names = await fs.promises.readdir(DOWNLOADS_DIR).catch(() => [] as string[]);
+  await Promise.all(names.map(async (name) => {
+    const file = path.join(DOWNLOADS_DIR, name);
+    if (!wanted.has(name.split('.', 1)[0]) || archiveInputs.has(file)) return;
+    await fs.promises.rm(file, { force: true, maxRetries: 3, retryDelay: 100 }).catch((err) => log.warn("STORAGE", `Could not remove files for job ${name.split('.', 1)[0]}`, err.message));
+  }));
 }
 
 function serveMockPlaylist(res: any, provider: string, url: string, activeTrack?: any, playlistId?: string) {
@@ -665,6 +652,8 @@ const DOWNLOADS_DIR = path.join(STORAGE_ROOT, "downloads");
 const UPLOADS_DIR = path.join(STORAGE_ROOT, "uploads");
 const CONVERTED_DIR = path.join(STORAGE_ROOT, "converted");
 
+const cookieLeases = new CookieLeases(COOKIES_FILE, path.join(STORAGE_ROOT, 'pullio-data'));
+
 // Ensure directories exist
 [DOWNLOADS_DIR, UPLOADS_DIR, CONVERTED_DIR].forEach((dir) => {
   if (!fs.existsSync(dir)) {
@@ -679,7 +668,8 @@ const ALLOWED_UPLOAD_EXTS = new Set([
 ]);
 
 const DANGEROUS_UPLOAD_EXTS = new Set([
-  'exe', 'bat', 'cmd', 'sh', 'php', 'js', 'vbs', 'ps1', 'jar', 'pif', 'scr', 'html', 'htm', 'svg', 'dll', 'com', 'msi', 'reg'
+  // `.com` is absent on purpose: names like "song-site.com.mp3" are common, and the last extension decides the type.
+  'exe', 'bat', 'cmd', 'sh', 'php', 'js', 'vbs', 'ps1', 'jar', 'pif', 'scr', 'html', 'htm', 'svg', 'dll', 'msi', 'reg'
 ]);
 
 function isPermittedUploadFile(originalName: string): boolean {
@@ -716,6 +706,8 @@ const uploadStorage = multer.diskStorage({
 
 const mediaUpload = multer({
   storage: uploadStorage,
+  // Browsers send file names as UTF-8; the default would garble Khmer, Chinese, and accented names.
+  defParamCharset: 'utf8',
   limits: {
     fileSize: 1024 * 1024 * 1024, // 1GB
     files: 20,
@@ -759,7 +751,7 @@ export interface ConversionJob {
 const conversionJobs = new Map<string, ConversionJob>();
 const studioWaveforms = new WeakMap<ConversionJob, ReturnType<typeof readAudioWaveform>>();
 const uploadedFiles = new Map<string, { path: string; originalName: string; size: number }>();
-const activeConversionProcesses = new Map<string, any>();
+const activeConversionProcesses = new Map<string, ChildProcess>();
 const lastConvertBroadcastTime = new Map<string, number>();
 
 function broadcastConvertUpdate(jobId: string, force = false) {
@@ -790,21 +782,11 @@ function publicConversionJob(job: ConversionJob) {
   return { ...rest, downloadUrl: `/api/convert/download/${job.jobId}` };
 }
 
-function getMediaDuration(filePath: string): Promise<number> {
-  return new Promise((resolve) => {
-    const args = ["-protocol_whitelist", "file,pipe", "-i", filePath];
-    execFile(ffmpegPath || "ffmpeg", args, { timeout: 20_000, maxBuffer: 1024 * 1024 }, (_err, _stdout, stderr) => {
-      const output = stderr || "";
-      const durMatch = output.match(/Duration:\s*(\d+):(\d+):(\d+\.?\d*)/);
-      if (durMatch) {
-        const hours = parseFloat(durMatch[1]);
-        const mins = parseFloat(durMatch[2]);
-        const secs = parseFloat(durMatch[3]);
-        return resolve(hours * 3600 + mins * 60 + secs);
-      }
-      resolve(0);
-    });
-  });
+/** Read an input's duration and tracks. FFmpeg exits with an error here because no output is requested. */
+async function probeMedia(filePath: string): Promise<MediaProbe> {
+  const output = await runTool(ffmpegPath || "ffmpeg", ["-hide_banner", "-protocol_whitelist", "file,pipe", "-i", filePath], { timeoutMs: 20_000, maxBytes: 1024 * 1024 })
+    .then((result) => result.stderr, (error) => String(error?.stderr || ''));
+  return parseMediaProbe(output);
 }
 
 function formatBytes(bytes: number): string {
@@ -853,11 +835,12 @@ async function processConversionJob(jobId: string) {
 
   try {
     if (!fs.existsSync(job.inputPath)) {
-      throw new Error("Input source file missing or removed from server.");
+      throw new Error("The uploaded file has expired. Add it again to convert it.");
     }
 
-    const sourceDuration = await getMediaDuration(job.inputPath);
-    if (conversionJobs.get(jobId) !== job) return;
+    const probe = await probeMedia(job.inputPath);
+    const sourceDuration = probe.duration;
+    if (conversionJobs.get(jobId) !== job || shuttingDown) return;
     const totalDuration = job.studioPurpose === 'enhancement'
       ? resolveAudioEdit(job.audioEdit || validateAudioEdit(undefined), sourceDuration, job.enhancementSettings?.speed || 1).duration
       : sourceDuration;
@@ -871,7 +854,6 @@ async function processConversionJob(jobId: string) {
     job.outputPath = outputPath;
     job.outputFileName = outputFileName;
 
-    const AUDIO_FORMATS = ['mp3', 'wav', 'flac', 'aac', 'm4a', 'ogg', 'opus'];
     const args: string[] = ["-y", "-nostdin", "-hide_banner", "-protocol_whitelist", "file,pipe", "-i", job.inputPath];
 
     if (job.studioPurpose) {
@@ -884,62 +866,16 @@ async function processConversionJob(jobId: string) {
       }
       if (job.studioPurpose === 'preview' || job.studioPurpose === 'cleanup-preview') args.push('-c:a', 'pcm_s16le', '-ar', '48000', '-ac', '2');
       else args.push(...getAudioEncoderArgs(targetExt as AudioExportFormat, job.exportQuality!));
-    } else if (AUDIO_FORMATS.includes(targetExt)) {
-      args.push("-vn");
-      const bitrate = job.audioBitrate || (job.qualityPreset?.includes('k') ? job.qualityPreset : '320k');
-      if (targetExt === 'mp3') {
-        args.push("-c:a", "libmp3lame", "-b:a", bitrate);
-      } else if (targetExt === 'wav') {
-        args.push("-c:a", "pcm_s16le");
-      } else if (targetExt === 'flac') {
-        args.push("-c:a", "flac");
-      } else if (targetExt === 'aac' || targetExt === 'm4a') {
-        args.push("-c:a", "aac", "-b:a", bitrate || '256k');
-      } else if (targetExt === 'ogg') {
-        args.push("-c:a", "libvorbis", "-b:a", bitrate || '192k');
-      } else if (targetExt === 'opus') {
-        args.push("-c:a", "libopus", "-b:a", bitrate || '192k');
-      } else {
-        args.push("-c:a", "libmp3lame", "-b:a", "320k");
-      }
-    } else if (targetExt === 'gif') {
-      args.push("-vf", "fps=15,scale=480:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse");
     } else {
-      // Target is video
-      let scaleFilter = "";
-      const resolutionMatch = job.videoResolution?.match(/^(4320|2160|1440|1080|720|480|360)p$/);
-      if (resolutionMatch) {
-        // Cap output height at the chosen resolution without upscaling smaller sources.
-        scaleFilter = `scale=-2:min(${resolutionMatch[1]}\\,ih)`;
-      }
-
-      if (scaleFilter) {
-        args.push("-vf", scaleFilter);
-      }
-
-      if (targetExt === 'mp4') {
-        args.push("-c:v", "libx264", "-preset", "fast", "-crf", "22", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart");
-      } else if (targetExt === 'mkv') {
-        args.push("-c:v", "libx264", "-preset", "fast", "-crf", "22", "-c:a", "aac", "-b:a", "192k");
-      } else if (targetExt === 'webm') {
-        args.push("-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "32", "-c:a", "libopus", "-b:a", "128k");
-      } else if (targetExt === 'mov') {
-        args.push("-c:v", "libx264", "-preset", "fast", "-c:a", "aac", "-b:a", "192k");
-      } else if (targetExt === 'avi') {
-        args.push("-c:v", "mpeg4", "-q:v", "4", "-c:a", "libmp3lame", "-b:a", "192k");
-      } else if (targetExt === 'flv') {
-        args.push("-c:v", "flv1", "-c:a", "mp3", "-b:a", "128k");
-      } else if (targetExt === 'wmv') {
-        args.push("-c:v", "wmv2", "-b:v", "2M", "-c:a", "wmav2", "-b:a", "192k");
-      } else {
-        args.push("-c:v", "libx264", "-preset", "fast", "-c:a", "aac");
-      }
+      args.push(...buildConversionArgs(job, probe));
     }
 
     args.push(outputPath);
 
     log.info("CONVERT", `Starting conversion job ${jobId} -> ${targetExt}`);
-    const child = spawn(ffmpegPath || "ffmpeg", args, { windowsHide: true });
+    const child = spawnTool(ffmpegPath || "ffmpeg", args);
+    // Audio jobs are short and use one core; only long video encodes should give way to other apps.
+    if (!job.studioPurpose && !AUDIO_TARGETS.includes(targetExt)) lowerPriority(child);
     activeConversionProcesses.set(jobId, child);
     // Long conversions are allowed as long as FFmpeg keeps reporting progress; a stuck process is stopped.
     let stalled = false;
@@ -958,7 +894,7 @@ async function processConversionJob(jobId: string) {
         resolve();
       };
 
-      child.stderr.on("data", (chunk) => {
+      child.stderr!.on("data", (chunk) => {
       watchdog.activity();
       const line = chunk.toString();
       stderrData = (stderrData + line).slice(-32_000);
@@ -1018,10 +954,11 @@ async function processConversionJob(jobId: string) {
             ? 'Conversion stopped because FFmpeg made no progress for several minutes. Retry the file.'
             : /matches no streams|does not contain any stream/i.test(stderrData)
             ? 'This source does not contain a decodable audio track.'
-            : job.studioPurpose ? 'Audio processing failed. Check that the source has a supported audio track and try again.'
-            : `FFmpeg conversion failed (code ${code}). ${stderrData.slice(-120)}`;
+            : job.studioPurpose && !/no space left on device/i.test(stderrData) ? 'Audio processing failed. Check that the source has a supported audio track and try again.'
+            : conversionErrorMessage(stderrData, probe, targetExt);
+          void fs.promises.rm(outputPath, { force: true }).catch(() => {});
           broadcastConvertUpdate(jobId, true);
-          log.error("CONVERT", `Conversion job ${jobId} failed with code ${code}`);
+          log.error("CONVERT", `Conversion job ${jobId} failed with code ${code}: ${stderrData.trim().split(/\r?\n/).slice(-3).join(' | ')}`);
         }
       } catch (err: any) {
         if (conversionJobs.get(jobId) === job) {
@@ -1038,7 +975,7 @@ async function processConversionJob(jobId: string) {
       activeConversionProcesses.delete(jobId);
       if (conversionJobs.get(jobId) === job) {
         job.status = "failed";
-        job.error = `Failed to spawn FFmpeg: ${err.message}`;
+        job.error = 'FFmpeg could not be started on the server. Run "npm install" in the Pullio folder, then restart it.';
         broadcastConvertUpdate(jobId, true);
         log.error("CONVERT", `FFmpeg spawn error for job ${jobId}: ${err.message}`);
       }
@@ -1083,7 +1020,7 @@ function makeDownloadFileName(job: DownloadJob, extension: string): string {
     title: job.title,
     platform: job.provider,
     date: new Date().toISOString().slice(0, 10),
-    quality: job.filenameQuality || inferredQuality,
+    quality: shortQuality(job.filenameQuality) || inferredQuality,
     ext: extension.replace(/^\./, "").toLowerCase(),
   };
   const expanded = job.filenameTemplate.replace(/\{(title|platform|date|quality|ext)\}/g, (_match, token: string) => values[token]);
@@ -1108,9 +1045,10 @@ const archiveInputs = new Map<string, number>();
 const isDemoUrl = (url: string) => isDemoMediaUrl(url, process.env.PULLIO_ENABLE_DEMOS === '1' && process.env.NODE_ENV !== 'production');
 
 function persistDownloadQueue(force = false) {
-  if (!force && Date.now() - lastQueueSave < 1000) return;
+  // Progress alone is saved every few seconds; status changes are saved at once.
+  if (!force && Date.now() - lastQueueSave < 5000) return;
   lastQueueSave = Date.now();
-  downloadJournal.save({ version: 1, maxConcurrentDownloads, jobs: [...jobQueue.values()] });
+  downloadJournal.save(() => ({ version: 1, maxConcurrentDownloads, jobs: [...jobQueue.values()] }));
 }
 
 async function recoverDownloadQueue() {
@@ -1165,16 +1103,8 @@ function duplicateDownload(candidate: DownloadJob, allowDuplicate: unknown): Dow
   return [...jobQueue.values()].find(job => job.status !== 'failed' && downloadIdentity(job) === identity && (job.status !== 'completed' || Boolean(job.filePath && fs.existsSync(job.filePath))));
 }
 
-async function stopDownloadProcess(jobId: string) {
-  const child = activeChildProcesses.get(jobId);
-  if (!child || child.exitCode !== null) return;
-  await new Promise<void>((resolve) => {
-    const finish = () => { clearTimeout(timer); resolve(); };
-    const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} finish(); }, 5000);
-    child.once('close', finish);
-    if (process.platform === 'win32') execFile('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true }, () => { if (child.exitCode !== null) finish(); });
-    else { try { process.kill(-child.pid, 'SIGTERM'); } catch { try { child.kill('SIGTERM'); } catch { finish(); } } }
-  });
+function stopDownloadProcess(jobId: string): Promise<void> {
+  return stopProcessTree(activeChildProcesses.get(jobId));
 }
 
 function resolveAudioStudioSource(value: unknown): { path: string; originalName: string; size: number; uploadId: string } {
@@ -1212,7 +1142,7 @@ function resolveAudioStudioSource(value: unknown): { path: string; originalName:
 }
 
 const wsSubscriptions = new Map<string, Set<WebSocket>>();
-const activeChildProcesses = new Map<string, any>();
+const activeChildProcesses = new Map<string, ChildProcess>();
 const lastBroadcastTime = new Map<string, number>();
 
 /** Throttled WebSocket broadcaster to eliminate event-loop saturation and UI lag */
@@ -1252,20 +1182,39 @@ interface ExtWebSocket extends WebSocket {
   isAlive?: boolean;
 }
 
+/** Text for a response when something unexpected failed. Details stay in the server log. */
+function publicErrorMessage(error: unknown, fallback: string): string {
+  const text = withoutServerDetails(String((error as Error)?.message || '')).split(/\r?\n/)[0].slice(0, 300);
+  return (error as NodeJS.ErrnoException)?.code || !text ? fallback : text;
+}
+
+const MIN_FREE_BYTES = 200 * 1024 * 1024;
+const MAX_WAITING_CONVERSIONS = 200;
+const MAX_SOCKETS = 200;
+
 async function startServer() {
-  await recoverDownloadQueue();
+  await Promise.all([recoverDownloadQueue(), cookieLeases.cleanUp(), removeStaleToolFolders()]);
+  if (needsEgressProxy(HOST)) await egressProxy.start();
   const app = express();
+  app.disable('x-powered-by');
+  // Plain key=value queries are all this API needs; nested objects would only add attack surface.
+  app.set('query parser', 'simple');
   const server = http.createServer(app);
+  // The default five minutes would cut off large uploads on slow connections.
+  server.requestTimeout = 2 * 60 * 60_000;
+  const isDevelopment = process.env.NODE_ENV !== 'production' && process.env.NODE_ENV !== 'test';
 
   // Initialize WebSocket Server
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+  wss.on('error', (error) => log.warn("WS", "WebSocket server error", error.message));
   const guardOptions = { bindHost: HOST, allowedHosts: process.env.PULLIO_ALLOWED_HOSTS };
 
   server.on("upgrade", (request, socket, head) => {
     // Vite's own HMR socket uses a separate port; every upgrade here is the progress channel.
-    if (!isAllowedUpgrade(request, guardOptions)) {
-      socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
-      socket.destroy();
+    socket.on('error', () => {});
+    const refusal = !isAllowedUpgrade(request, guardOptions) ? '403 Forbidden' : wss.clients.size >= MAX_SOCKETS ? '503 Service Unavailable' : '';
+    if (refusal) {
+      socket.end(`HTTP/1.1 ${refusal}\r\nConnection: close\r\n\r\n`);
       return;
     }
     wss.handleUpgrade(request, socket, head, (ws) => {
@@ -1293,6 +1242,8 @@ async function startServer() {
 
   wss.on("connection", (ws: ExtWebSocket) => {
     ws.isAlive = true;
+    // Without a listener, an oversized or malformed frame would end the whole server process.
+    ws.on("error", (error) => log.debug("WS", "Closed a connection after an error", error.message));
     ws.on("pong", () => {
       ws.isAlive = true;
     });
@@ -1326,6 +1277,9 @@ async function startServer() {
             try {
               ws.send(JSON.stringify({ type: "convert-progress", job: publicConversionJob(convJob) }));
             } catch {}
+          } else if (data.type === "subscribe-convert" && ws.readyState === WebSocket.OPEN) {
+            // Conversions do not survive a restart; tell the page instead of letting it wait forever.
+            try { ws.send(JSON.stringify({ type: "convert-missing", jobId })); } catch {}
           }
         }
       } catch (err) {
@@ -1348,33 +1302,18 @@ async function startServer() {
   });
 
   // ─── SECURITY HEADERS & CONTENT SECURITY POLICY ─────────────────────────
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("X-Frame-Options", "SAMEORIGIN");
     res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
     res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
     res.setHeader("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
     res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
-    res.setHeader(
-      "Content-Security-Policy",
-      [
-        "default-src 'self'",
-        "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:",
-        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-        "font-src 'self' data: https://fonts.gstatic.com",
-        "img-src 'self' data: blob: https:",
-        "media-src 'self' blob: https:",
-        "connect-src 'self' ws: wss: http: https: blob:",
-        "frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com https://player.bilibili.com https://player.vimeo.com",
-        "frame-ancestors 'self'",
-        "worker-src 'self' blob:",
-        "object-src 'none'",
-        "base-uri 'self'",
-        "form-action 'self'",
-      ].join("; ")
-    );
+    res.setHeader("Content-Security-Policy", contentSecurityPolicy({ development: isDevelopment, host: req.headers.host }));
     next();
   });
+
+  const clientRoot = isDevelopment ? path.join(process.cwd(), "public") : path.join(process.cwd(), "dist", "client");
 
   // Explicit route for Service Worker with no-cache headers to ensure timely updates
   app.get("/sw.js", (_req, res) => {
@@ -1382,7 +1321,7 @@ async function startServer() {
     res.setHeader("Pragma", "no-cache");
     res.setHeader("Expires", "0");
     res.setHeader("Content-Type", "application/javascript; charset=utf-8");
-    res.sendFile(path.join(process.cwd(), "public", "sw.js"));
+    res.sendFile(path.join(clientRoot, "sw.js"), { cacheControl: false, dotfiles: 'allow' });
   });
 
   // Block DNS-rebinding hosts and cross-site requests from other websites open in the browser.
@@ -1453,9 +1392,10 @@ async function startServer() {
     } catch (error) { cleanup?.(); if (res.headersSent) res.destroy(); else res.status(409).json({ error: (error as Error).message }); }
   });
 
-  app.get('/api/jobs', (_req, res) => {
+  app.get('/api/jobs', async (_req, res) => {
+    const available = new Set(await fs.promises.readdir(DOWNLOADS_DIR).catch(() => [] as string[]));
     for (const job of jobQueue.values()) {
-      if (job.status === 'completed' && (!job.filePath || !fs.existsSync(job.filePath))) {
+      if (job.status === 'completed' && (!job.filePath || !available.has(path.basename(job.filePath)))) {
         job.status = 'failed'; job.stage = 'failed'; job.error = 'The saved file has expired or was removed. Retry to download it again.';
         job.filePath = undefined; job.fileName = undefined; broadcastJobUpdate(job.jobId, true);
       }
@@ -1469,8 +1409,8 @@ async function startServer() {
     if (!Array.isArray(ids) || !ids.length || ids.length > 500 || !ids.every(id => typeof id === 'string' && isValidJobId(id))) return res.status(400).json({ error: 'Choose 1–500 finished transfers to clear.' });
     const unique = [...new Set<string>(ids)];
     if (unique.some(id => { const job = jobQueue.get(id); return job && !['completed', 'failed'].includes(job.status); })) return res.status(409).json({ error: 'A selected transfer is still active. Refresh Transfers and try again.' });
-    for (const id of unique) { jobQueue.delete(id); cleanJobFiles(id); lastBroadcastTime.delete(id); wsSubscriptions.delete(id); }
-    persistDownloadQueue(true); await downloadJournal.flush();
+    for (const id of unique) { jobQueue.delete(id); lastBroadcastTime.delete(id); wsSubscriptions.delete(id); }
+    persistDownloadQueue(true); await Promise.all([downloadJournal.flush(), cleanJobFiles(unique)]);
     res.json({ removedIds: unique });
   });
 
@@ -1484,8 +1424,10 @@ async function startServer() {
     return res.json({ maxConcurrentDownloads, activeDownloads: activeDownloadsCount });
   });
 
-  // Serve static assets from public/ folder for PWA (manifest, icons, offline.html)
-  app.use(express.static(path.join(process.cwd(), "public")));
+  const client = createClientHandler(isDevelopment ? '' : clientRoot);
+  // Development serves the PWA files (manifest, icons, offline page) straight from public/.
+  if (isDevelopment) app.use(express.static(clientRoot));
+  else app.use((req, res, next) => client.files(req, res, next));
 
   // Silently absorb YouTube analytics pings — long opaque hash paths with no dot/extension
   // that YouTube's player JS sends to the parent-frame origin (localhost:3000)
@@ -1547,10 +1489,11 @@ async function startServer() {
     }
     try {
       const result = await mediaEngine.update();
+      forgetAnalyses();
       log.info("ENGINE", result?.message || "Engine update finished");
       res.status(result?.ok ? 200 : 502).json({ ...result, ...(result?.ok ? {} : { error: result?.message }) });
     } catch (error) {
-      res.status(500).json({ error: (error as Error).message || "Engine update failed." });
+      res.status(500).json({ error: publicErrorMessage(error, "Engine update failed.") });
     } finally {
       tryProcessNextJob();
     }
@@ -1567,12 +1510,20 @@ async function startServer() {
     if (mediaEngine.isUpdating) return res.status(503).json({ error: "The download engine is updating. Retry in a moment." });
     activeSubtitleJobs++;
     const workDirectory = path.join(CONVERTED_DIR, `subtitle-${crypto.randomUUID()}`);
+    const signal = clientSignal(res);
+    let provider = 'generic';
     try {
       const { url } = await prepareMediaUrl(req.query.url);
-      const file = await downloadSubtitle({
-        executable: YT_DLP_PATH, ffmpegDirectory: FFMPEG_DIR, runtimeArgs: getYtDlpRuntimeArgs(),
-        url, lang, auto, format, workDirectory,
-      });
+      provider = detectProviderFromUrl(url);
+      const run = await prepareEngineRun(url);
+      let file: string; let succeeded = false;
+      try {
+        file = await downloadSubtitle({
+          executable: YT_DLP_PATH, ffmpegDirectory: FFMPEG_DIR, runtimeArgs: run.args,
+          url, lang, auto, format, workDirectory, signal,
+        });
+        succeeded = true;
+      } finally { await run.release(succeeded); }
       const rawTitle = typeof req.query.title === 'string' ? req.query.title : 'subtitles';
       const baseName = rawTitle.normalize('NFKC').replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').replace(/[. ]+$/g, '').slice(0, 120).trim() || 'subtitles';
       res.setHeader('Cache-Control', 'no-store');
@@ -1581,39 +1532,37 @@ async function startServer() {
       });
     } catch (error: any) {
       void fs.promises.rm(workDirectory, { recursive: true, force: true });
-      if (!res.headersSent) res.status(error?.status === 400 ? 400 : 502).json({ error: error?.message || 'Subtitle download failed.' });
+      if (res.headersSent || res.destroyed) return;
+      const message = error?.status === 400 || !error?.stderr && !error?.code ? publicErrorMessage(error, 'Subtitle download failed.') : classifyMediaError(error, provider).message;
+      res.status(error?.status === 400 ? 400 : 502).json({ error: message });
     } finally {
       activeSubtitleJobs--;
     }
   });
 
   app.post("/api/analyze", async (req, res) => {
+    const signal = clientSignal(res);
     try {
       const prepared = await prepareMediaUrl(req.body?.url);
-      const url = prepared.url;
+      let url = prepared.url;
       const isMockUrl = prepared.demo;
-      const urlCheck = { valid: true };
+      let resolvedSingle: MediaSummary | null = null;
 
       // Hostname-based provider detection; generic sites are refined from yt-dlp's extractor below.
       let provider: string = detectProviderFromUrl(url);
       if (provider === "generic") provider = "unknown";
 
-      const isPlaylist = isPlaylistUrl(url, provider);
-
-      if (isPlaylist) {
+      if (isPlaylistUrl(url)) {
         if (isMockUrl) {
           return serveMockPlaylist(res, provider, url);
         }
 
         try {
-          const info = await getYtDlpPlaylistInfo(url);
-          
-          if (info._type === "video" || !info.entries || info.entries.length === 0) {
-            console.warn(`[Analyze Playlist] Resolved to a single video instead of a playlist. Invoking watch fallback...`);
-            throw new Error("Resolved to single video");
-          }
-          
-          const entries = info.entries || [];
+          const result = await analyzePlaylist(url, signal);
+          if ('playlist' in result) {
+          const info = result.playlist;
+          if (provider === "unknown") provider = providerFromExtractor(info.extractor_key || info.extractor);
+          const entries = info.entries.filter(Boolean);
           const playlistItems = entries.map((entry: any, index: number) => {
             const entryId = entry.id || entry.url;
             let videoUrl = entry.url || "";
@@ -1630,7 +1579,7 @@ async function startServer() {
                 videoUrl = `https://${provider}.com/watch?v=${entryId}`;
               }
             }
-            
+
             let thumbnail = "";
             if (entry.thumbnails && Array.isArray(entry.thumbnails) && entry.thumbnails.length > 0) {
               thumbnail = entry.thumbnails[entry.thumbnails.length - 1].url || entry.thumbnails[0].url;
@@ -1639,12 +1588,12 @@ async function startServer() {
             } else if (entryId && (provider === "youtube" || !provider)) {
               thumbnail = `https://img.youtube.com/vi/${entryId}/hqdefault.jpg`;
             }
-            
+
             const fileSizeBytes = Number(entry.filesize || entry.filesize_approx);
             return {
               id: entryId || `track-${index}-${crypto.randomUUID().slice(0, 4)}`,
               title: entry.title || `Track ${index + 1}`,
-              thumbnail: thumbnail || "https://images.unsplash.com/photo-1470225620780-dba8ba36b745?auto=format&fit=crop&q=80&w=200",
+              thumbnail,
               duration: entry.duration || 0,
               ...(Number.isFinite(fileSizeBytes) && fileSizeBytes > 0 ? { filesize: fileSizeBytes } : {}),
               url: videoUrl
@@ -1678,107 +1627,64 @@ async function startServer() {
             isPlaylist: true,
             playlistItems,
           });
-        } catch (err: any) {
-          console.warn(`[Analyze Playlist] Real playlist extraction failed for ${provider}: ${err.message} — checking watch fallback`);
-          
-          let singleVideoItem: any = null;
-          const vMatch = url.match(/[?&]v=([^&#]+)/);
-          const listMatch = url.match(/[?&]list=([^&#]+)/);
-          const playlistId = listMatch ? listMatch[1] : "playlist";
-
-          if (vMatch && provider === "youtube" && /^[A-Za-z0-9_-]{6,20}$/.test(vMatch[1])) {
-            const videoId = vMatch[1];
-            try {
-              const singleUrl = `https://www.youtube.com/watch?v=${videoId}`;
-              const info = await getYtDlpInfo(singleUrl);
-              
-              // Generate formats for this single video fallback
-              const formats = buildMediaFormatList(info);
-              
-              let thumbnail = info.thumbnail || "";
-              if (!thumbnail && info.thumbnails && info.thumbnails.length > 0) {
-                thumbnail = info.thumbnails[info.thumbnails.length - 1].url;
-              }
-              if (!thumbnail && provider === "youtube") {
-                thumbnail = `https://img.youtube.com/vi/${info.id}/maxresdefault.jpg`;
-              }
-              
-              console.log(`[Analyze Playlist Fallback] Successfully parsed watch video as single video fallback!`);
-              return res.json({
-                provider,
-                url: singleUrl,
-                title: info.title || "Untitled Media",
-                thumbnail,
-                author: info.uploader || info.channel || "Unknown Creator",
-                duration: info.duration || 0,
-                formats,
-                isPlaylist: false,
-              });
-            } catch (singleErr) {
-              console.warn(`[Analyze Playlist Fallback] Could not fetch single video info:`, singleErr);
-            }
           }
-
-          throw new Error(`Failed to extract playlist: ${err.message}`);
+          // The link looked like a playlist but names one video, which is already analyzed.
+          resolvedSingle = result.single;
+        } catch (err: any) {
+          if (isAbortError(err) || err?.status === 429) throw err;
+          // A video inside an unavailable or private playlist can still be downloaded on its own.
+          const videoId = provider === "youtube" ? new URL(url).searchParams.get('v') || '' : '';
+          if (!/^[A-Za-z0-9_-]{6,20}$/.test(videoId)) {
+            const classified = classifyMediaError(err, provider);
+            log.warn("ANALYZE", `Playlist extraction failed for ${provider}: [${classified.category}] ${classified.message}`);
+            return res.status(400).json({ provider, error: classified.message, category: classified.category, retryable: classified.retryable });
+          }
+          url = `https://www.youtube.com/watch?v=${videoId}`;
         }
       }
 
       // Single Media Handler (Supports all media sites via yt-dlp)
-      if (urlCheck.valid) {
-        if (isMockUrl) {
-          return serveMockSingleVideo(res, provider, url);
-        }
-
-        try {
-          const info = await getYtDlpInfo(url);
-
-          // Infer provider from extractor if not yet known
-          if (provider === "unknown") provider = providerFromExtractor(info.extractor_key || info.extractor);
-
-          // Preserve each distinct stream and its actual resolution, frame rate, codec, and container.
-          const formats = buildMediaFormatList(info);
-
-          // Creator subtitles first, then only the original-language auto captions (not 100+ machine translations).
-          // Tracks are downloaded through /api/subtitles so the user gets a real SRT/VTT file.
-          const subtitles = selectSubtitleTracks(info);
-
-          let thumbnail = info.thumbnail || "";
-          if (!thumbnail && info.thumbnails && info.thumbnails.length > 0) {
-            thumbnail = info.thumbnails[info.thumbnails.length - 1].url;
-          }
-          if (!thumbnail && provider === "youtube") {
-            thumbnail = `https://img.youtube.com/vi/${info.id}/maxresdefault.jpg`;
-          }
-
-          return res.json({
-            provider,
-            url,
-            title: info.title || info.description || "Untitled Media",
-            thumbnail,
-            author: info.uploader || info.channel || info.creator || info.artist || "Unknown Creator",
-            duration: info.duration || 0,
-            formats,
-            subtitles,
-            chapters: Array.isArray(info.chapters) ? info.chapters.length : 0,
-            isLive: info.is_live === true,
-            isPlaylist: false,
-          });
-        } catch (err: any) {
-          const classified = classifyMediaError(err, provider);
-          log.warn("ANALYZE", `Real media extraction failed for ${provider}: [${classified.category}] ${classified.message}`);
-          return res.status(400).json({ 
-            provider,
-            error: classified.message,
-            category: classified.category,
-            retryable: classified.retryable,
-            suggestedFallback: classified.suggestedFallback
-          });
-        }
+      if (isMockUrl) {
+        return serveMockSingleVideo(res, provider, url);
       }
 
-      throw new Error(`Unsupported or invalid URL`);
+      try {
+        const info = resolvedSingle || await analyzeMedia(url, signal);
+
+        // Infer provider from extractor if not yet known
+        if (provider === "unknown") provider = providerFromExtractor(info.extractor);
+
+        return res.json({
+          provider,
+          url,
+          title: info.title || "Untitled Media",
+          thumbnail: info.thumbnail || (provider === "youtube" ? `https://img.youtube.com/vi/${info.id}/maxresdefault.jpg` : ""),
+          author: info.author || "Unknown Creator",
+          duration: info.duration,
+          formats: info.formats,
+          // Tracks are downloaded through /api/subtitles so the user gets a real SRT/VTT file.
+          subtitles: info.subtitles,
+          chapters: info.chapters,
+          isLive: info.isLive,
+          isPlaylist: false,
+        });
+      } catch (err: any) {
+        if (isAbortError(err) || err?.status === 429) throw err;
+        const classified = classifyMediaError(err, provider);
+        log.warn("ANALYZE", `Real media extraction failed for ${provider}: [${classified.category}] ${classified.message}`);
+        return res.status(400).json({
+          provider,
+          error: classified.message,
+          category: classified.category,
+          retryable: classified.retryable,
+          suggestedFallback: classified.suggestedFallback
+        });
+      }
     } catch (err: any) {
-      res.status(err?.status === 400 ? 400 : 500).json({ error: err.message || "Unknown error" });
+      if (isAbortError(err) || res.destroyed) return;
+      const status = err?.status === 400 || err?.status === 429 ? err.status : 500;
+      if (status === 500) log.error("ANALYZE", "Analysis error", err);
+      res.status(status).json({ error: publicErrorMessage(err, "The link could not be checked. Retry in a moment.") });
     }
   });
 
@@ -1860,7 +1766,7 @@ async function startServer() {
       return res.json({ jobId, status: newJob.status, queuePosition: newJob.queuePosition, job: publicDownloadRecord(newJob) });
     } catch (err: any) {
       if (err?.status !== 400) log.error("QUEUE", "Queueing error", err);
-      res.status(err?.status === 400 ? 400 : 500).json({ error: err.message || "Queue insertion failed" });
+      res.status(err?.status === 400 ? 400 : 500).json({ error: publicErrorMessage(err, "The download could not be queued. Retry in a moment.") });
     }
   });
 
@@ -1897,12 +1803,11 @@ async function startServer() {
 
       if (!isMock) {
         try {
-          const info = await getYtDlpInfo(url);
-          if (provider === "generic") provider = providerFromExtractor(info.extractor_key || info.extractor);
-          title = info.title || info.description || "Direct Media Download";
-          duration = info.duration || 0;
-          if (info.thumbnail) thumbnail = info.thumbnail;
-          else if (info.thumbnails && info.thumbnails.length > 0) thumbnail = info.thumbnails[info.thumbnails.length - 1].url;
+          const info = await analyzeMedia(url, clientSignal(res));
+          if (provider === "generic") provider = providerFromExtractor(info.extractor);
+          title = info.title || "Direct Media Download";
+          duration = info.duration;
+          thumbnail = info.thumbnail;
 
           // Select smart best format
           if (type === 'audio') {
@@ -1911,7 +1816,7 @@ async function startServer() {
               : 'audio-320';
           } else {
             // Use yt-dlp's top available stream for "best"; otherwise honor the requested height.
-            const availableFormats = buildMediaFormatList(info).filter((f: any) => f.type === 'video');
+            const availableFormats = info.formats.filter((f: any) => f.type === 'video');
             const targetHeight = parseInt(quality, 10);
             const chosen = Number.isFinite(targetHeight)
               ? availableFormats.find((f: any) => (f.resRank || 0) <= targetHeight) || availableFormats[availableFormats.length - 1]
@@ -1919,6 +1824,8 @@ async function startServer() {
             matchedItag = chosen ? chosen.itag : 'best';
           }
         } catch (err: any) {
+          if (isAbortError(err)) return;
+          if (err?.status === 429) throw err;
           log.warn("DIRECT_QUEUE", `Direct metadata analysis failed for ${url}: ${err.message}. Falling back to universal adaptive stream.`);
           matchedItag = type === 'audio' ? 'bestaudio' : 'best';
         }
@@ -1973,8 +1880,9 @@ async function startServer() {
         job: publicDownloadRecord(newJob)
       });
     } catch (err: any) {
-      if (err?.status !== 400) log.error("DIRECT_QUEUE", "Direct queue error", err);
-      res.status(err?.status === 400 ? 400 : 500).json({ error: err.message || "Direct queue insertion failed" });
+      const status = err?.status === 400 || err?.status === 429 ? err.status : 500;
+      if (status === 500) log.error("DIRECT_QUEUE", "Direct queue error", err);
+      res.status(status).json({ error: publicErrorMessage(err, "The download could not be queued. Retry in a moment.") });
     }
   });
 
@@ -1995,50 +1903,60 @@ async function startServer() {
 
       const isAudio = type === 'audio' || isAudioFormatToken(itag);
       // Streaming to stdout cannot merge separate video and audio tracks, so prefer single-file formats.
-      const formatArg = isAudio ? 'bestaudio/best' : (/^yt:(video|raw):/.test(itag) ? getYtDlpFormatArg(itag, 'video') : 'best[vcodec!=none][acodec!=none]/best');
-      const args = ["--no-playlist", "--no-warnings", "--no-part", ...getYtDlpRuntimeArgs(), "-f", formatArg, "-o", "-", "--", targetUrl];
-      const child = spawn(YT_DLP_PATH, args, { windowsHide: true });
+      const formatArg = isAudio ? 'bestaudio[ext=m4a]/bestaudio/best' : (/^yt:(video|raw):/.test(itag) ? getYtDlpFormatArg(itag, 'video') : 'best[vcodec!=none][acodec!=none]/best');
+      const run = await prepareEngineRun(targetUrl);
+      if (res.writableEnded || res.destroyed) { await run.release(false); return release(); }
+      const args = ["--no-playlist", "--playlist-items", "1", "--no-warnings", "--no-part", ...run.args, "-f", formatArg, "-o", "-", "--", targetUrl];
+      const child = spawnTool(YT_DLP_PATH, args);
       let stderr = '';
       let sentBytes = 0;
       // yt-dlp writes progress to stderr when streaming; it must be drained or the pipe fills and stalls.
-      child.stderr.on('data', (chunk) => { stderr = (stderr + chunk.toString()).slice(-8000); });
-      child.stdout.once('data', () => {
+      child.stderr!.on('data', (chunk) => { stderr = (stderr + chunk.toString()).slice(-8000); });
+      child.stdout!.once('data', (start: Buffer) => {
         if (res.headersSent) return;
+        // The site decides the file type, so name the file after what actually arrives.
+        const { extension, mime } = detectMediaFile(start, isAudio);
         res.status(200);
-        res.header("Content-Disposition", `attachment; filename="stream_${Date.now()}.${isAudio ? 'm4a' : 'mp4'}"`);
-        res.header("Content-Type", isAudio ? "audio/mp4" : "video/mp4");
+        res.header("Content-Disposition", `attachment; filename="stream_${Date.now()}.${extension}"`);
+        res.header("Content-Type", mime);
         res.header("Cache-Control", "no-store");
       });
-      child.stdout.on('data', (chunk: Buffer) => { sentBytes += chunk.length; });
+      child.stdout!.on('data', (chunk: Buffer) => { sentBytes += chunk.length; });
       // End the response ourselves so a failure before the first byte can still return an error.
-      child.stdout.pipe(res, { end: false });
-      const stop = () => { if (child.exitCode === null) { try { child.kill(); } catch {} } };
-      res.once('close', stop);
+      child.stdout!.pipe(res, { end: false });
+      res.once('close', () => void stopProcessTree(child));
       child.on("error", (err) => {
         log.error("STREAM", "Stream child error", err);
-        if (!res.headersSent) res.status(500).json({ error: "Streaming process error" });
+        void run.release(false);
+        if (!res.headersSent) res.status(500).json({ error: classifyMediaError(err).message });
       });
       child.on("close", (code) => {
-        if (sentBytes > 0 || res.headersSent) { res.end(); return; }
-        const classified = code === 0 ? { message: 'The source returned no media data.', category: 'UNKNOWN' } : classifyMediaError(stderr, detectProviderFromUrl(targetUrl));
+        void run.release(code === 0);
+        if (res.destroyed) return;
+        // Cut the connection on a failure midway, so the browser reports a broken download instead of saving half a file.
+        if (sentBytes > 0 || res.headersSent) { if (code === 0) res.end(); else res.destroy(); return; }
+        const classified = code === 0 ? { message: 'The source returned no media data.', category: 'UNKNOWN' }
+          : !isAudio && /requested format is not available/i.test(stderr)
+            ? { message: 'This media has no single file with both picture and sound, so it cannot be streamed directly. Add it to the downloads instead, and Pullio joins the two parts.', category: 'FORMAT_UNAVAILABLE' }
+            : classifyMediaError(stderr, detectProviderFromUrl(targetUrl));
         res.status(502).json({ error: classified.message, category: classified.category });
       });
     } catch (err: any) {
       release();
       if (err?.status !== 400) log.error("STREAM", "Stream error", err);
-      if (!res.headersSent) res.status(err?.status === 400 ? 400 : 500).json({ error: err?.message || "Streaming initialization failed" });
+      if (!res.headersSent) res.status(err?.status === 400 ? 400 : 500).json({ error: publicErrorMessage(err, "The stream could not be started. Retry in a moment.") });
     }
   });
 
   // Serve completed downloaded files
-  app.get(["/api/files/:jobId", "/api/download/:jobId"], (req, res) => {
+  app.get(["/api/files/:jobId", "/api/download/:jobId"], async (req, res) => {
     const { jobId } = req.params;
     if (!isValidJobId(jobId)) {
       return res.status(400).send("Invalid job ID format.");
     }
 
     const job = jobQueue.get(jobId);
-    if (!job || job.status !== "completed" || !job.filePath || !fs.existsSync(job.filePath)) {
+    if (!job || job.status !== "completed" || !job.filePath || !await touchFile(job.filePath)) {
       return res.status(404).send("File not found or still downloading.");
     }
 
@@ -2047,11 +1965,11 @@ async function startServer() {
     res.header("Content-Type", job.mimeType || "application/octet-stream");
     res.header("X-Content-Type-Options", "nosniff");
     res.setHeader('Cache-Control', 'no-store');
-    try { const now = new Date(); fs.utimesSync(job.filePath, now, now); } catch {}
-    res.sendFile(job.filePath);
+    sendMediaFile(res, job.filePath);
   });
 
   // Serve high-resolution thumbnail proxy download with SSRF and size safeguards
+  let activeThumbnails = 0;
   app.get("/api/thumbnail", (req, res) => {
     const targetUrl = req.query.url as string;
     const title = (req.query.title as string) || "thumbnail";
@@ -2064,8 +1982,12 @@ async function startServer() {
       return res.status(400).send(check.error);
     }
 
+    if (activeThumbnails >= 6) return res.status(429).send("Other images are being saved. Retry in a moment.");
+    activeThumbnails++;
+    res.once('close', () => { activeThumbnails--; });
+
     // Sanitize title to prevent HTTP header CRLF injection
-    const safeTitle = title.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60);
+    const safeTitle = String(title).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60);
 
     try {
       const parsed = new URL(targetUrl);
@@ -2234,16 +2156,16 @@ async function startServer() {
     jobQueue.delete(jobId);
     await stopDownloadProcess(jobId);
     await activeDownloadWorkers.get(jobId);
-    cleanJobFiles(jobId);
     lastBroadcastTime.delete(jobId);
     wsSubscriptions.delete(jobId);
-    persistDownloadQueue(true); await downloadJournal.flush();
+    persistDownloadQueue(true); await Promise.all([downloadJournal.flush(), cleanJobFiles([jobId])]);
 
     return res.json({ success: true, message: "Job cancelled and purged from server" });
   });
 
   // Batch URLs analyzer endpoint
   app.post("/api/analyze-batch", async (req, res) => {
+    const signal = clientSignal(res);
     try {
       const { urls } = req.body;
       if (!Array.isArray(urls) || urls.length === 0) {
@@ -2254,31 +2176,34 @@ async function startServer() {
       // Analyze up to three links at a time; one failing link never fails the whole batch.
       let next = 0;
       const worker = async () => {
-        while (next < items.length) {
+        while (next < items.length && !signal.aborted) {
           const index = next++;
           const rawItem = items[index];
           try {
             const { url: itemUrl } = await prepareMediaUrl(rawItem);
-            const info = await getYtDlpInfo(itemUrl);
+            const info = await analyzeMedia(itemUrl, signal);
+            const detected = detectProviderFromUrl(itemUrl);
             results[index] = {
               url: itemUrl,
               valid: true,
-              provider: detectProviderFromUrl(itemUrl) === 'generic' ? providerFromExtractor(info.extractor_key || info.extractor) : detectProviderFromUrl(itemUrl),
+              provider: detected === 'generic' ? providerFromExtractor(info.extractor) : detected,
               title: info.title || "Untitled Media",
-              thumbnail: info.thumbnail || "",
-              author: info.uploader || info.channel || "Creator",
-              duration: info.duration || 0
+              thumbnail: info.thumbnail,
+              author: info.author || "Creator",
+              duration: info.duration
             };
           } catch (err: any) {
-            const classified = err?.status === 400 ? { message: err.message } : classifyMediaError(err);
+            if (isAbortError(err)) return;
+            const classified = err?.status ? { message: err.message } : classifyMediaError(err);
             results[index] = { url: typeof rawItem === 'string' ? rawItem.slice(0, 2000) : '', error: classified.message, valid: false };
           }
         }
       };
       await Promise.all(Array.from({ length: Math.min(3, items.length) }, worker));
+      if (signal.aborted) return;
       return res.json({ items: results });
     } catch (err: any) {
-      res.status(500).json({ error: err.message });
+      res.status(500).json({ error: publicErrorMessage(err, "The links could not be checked. Retry in a moment.") });
     }
   });
 
@@ -2307,6 +2232,7 @@ async function startServer() {
       const existing = fs.existsSync(COOKIES_FILE) ? fs.readFileSync(COOKIES_FILE, "utf-8") : "";
       writeCookiesFile(mergeCookieContent(existing, formatted));
       lastSanitizedMtime = 0;
+      forgetAnalyses();
       log.info("AUTH", "Saved cookies.txt for platform authentication");
 
       return res.json({
@@ -2316,11 +2242,12 @@ async function startServer() {
       });
     } catch (err: any) {
       log.error("AUTH", "Failed to save cookies", err);
-      return res.status(500).json({ error: err.message || "Failed to save cookies" });
+      return res.status(500).json({ error: "The cookies could not be saved. Check that the server can write to its cookies file." });
     }
   });
 
   app.delete("/api/cookies", (req, res) => {
+    forgetAnalyses();
     try {
       const domain = typeof req.query.domain === 'string' ? req.query.domain : '';
       if (domain) {
@@ -2335,14 +2262,21 @@ async function startServer() {
       log.info("AUTH", "Cleared cookies.txt");
       return res.json({ success: true, message: "Cookies cleared", ...getCookiesSummary() });
     } catch (err: any) {
-      return res.status(500).json({ error: err.message || "Failed to clear cookies" });
+      log.error("AUTH", "Failed to clear cookies", err);
+      return res.status(500).json({ error: "The cookies could not be removed. Check that the server can write to its cookies file." });
     }
   });
 
   // ─── CONVERTER API ENDPOINTS ─────────────────────────────────────────
 
   // File upload for single or batch media files
-  app.post("/api/convert/upload", (req, res) => {
+  app.post("/api/convert/upload", async (req, res) => {
+    // Refuse early when the files would fill the disk, which would also break downloads and the saved queue.
+    const free = await fs.promises.statfs(UPLOADS_DIR).then((stats) => stats.bavail * stats.bsize, () => Infinity);
+    if ((Number(req.headers['content-length']) || 0) + MIN_FREE_BYTES > free) {
+      res.setHeader('Connection', 'close');
+      return res.status(507).json({ error: "The server does not have enough free disk space for this upload." });
+    }
     mediaUpload.array("files", 20)(req, res, (err: any) => {
       if (err) {
         const partialFiles = Array.isArray((req as any).files) ? (req as any).files as Express.Multer.File[] : [];
@@ -2350,7 +2284,10 @@ async function startServer() {
           try { fs.unlinkSync(file.path); } catch {}
         });
         log.warn("UPLOAD", `Upload rejected: ${err.message}`);
-        return res.status(400).json({ error: err.message || "Invalid upload request" });
+        if (res.destroyed || res.headersSent) return;
+        const message = err.code === 'LIMIT_FILE_SIZE' ? 'Each file can be up to 1 GB.' : err.code === 'LIMIT_FILE_COUNT' || err.code === 'LIMIT_UNEXPECTED_FILE' ? 'Upload up to 20 files at a time.'
+          : err.code === 'ENOSPC' ? 'The server ran out of disk space.' : publicErrorMessage(err.code ? null : err, "The upload did not finish. Try again.");
+        return res.status(err.code === 'ENOSPC' ? 507 : 400).json({ error: message });
       }
 
       try {
@@ -2385,7 +2322,7 @@ async function startServer() {
         return res.json({ success: true, files: results });
       } catch (err: any) {
         log.error("CONVERT", "Upload error", err);
-        res.status(500).json({ error: err.message || "Failed to upload files" });
+        res.status(500).json({ error: publicErrorMessage(err, "The upload did not finish. Try again.") });
       }
     });
   });
@@ -2441,22 +2378,18 @@ async function startServer() {
     }
   });
 
-  app.get('/api/audio/preview/:jobId', (req, res) => {
+  app.get('/api/audio/preview/:jobId', async (req, res) => {
     const { jobId } = req.params;
     if (!isValidJobId(jobId)) return res.status(400).json({ error: 'Invalid audio job ID.' });
     const job = conversionJobs.get(jobId);
-    if (!job || !['preview', 'cleanup-preview'].includes(job.studioPurpose || '') || job.status !== 'completed' || !job.outputPath || !fs.existsSync(job.outputPath)) {
+    if (!job || !['preview', 'cleanup-preview'].includes(job.studioPurpose || '') || job.status !== 'completed' || !job.outputPath || !await touchFile(job.outputPath)) {
       return res.status(404).json({ error: 'Audio preview is unavailable. Prepare the source again.' });
     }
+    // Keep the source too, so an export still works after a long editing session.
+    void touchFile(job.inputPath);
     res.type('audio/wav');
     res.setHeader('Cache-Control', 'no-store');
-    const touchedAt = new Date();
-    try {
-      fs.utimesSync(job.outputPath, touchedAt, touchedAt);
-      if (fs.existsSync(job.inputPath)) fs.utimesSync(job.inputPath, touchedAt, touchedAt);
-    } catch {}
-    // sendFile supports byte ranges so large audio can be scrubbed without loading it all into memory.
-    res.sendFile(job.outputPath);
+    sendMediaFile(res, job.outputPath);
   });
 
   // Start conversion for batch or single items
@@ -2468,6 +2401,9 @@ async function startServer() {
       }
       if (items.length > 20) {
         return res.status(400).json({ error: "A conversion request can contain at most 20 files." });
+      }
+      if (pendingConversionQueue.length + items.length > MAX_WAITING_CONVERSIONS) {
+        return res.status(429).json({ error: "Too many conversions are waiting. Let some finish, then try again." });
       }
 
       const allowedFormats = new Set(['mp4', 'mkv', 'webm', 'mov', 'avi', 'flv', 'wmv', 'gif', 'mp3', 'wav', 'flac', 'aac', 'm4a', 'ogg', 'opus']);
@@ -2596,7 +2532,7 @@ async function startServer() {
       return res.json({ success: true, jobs: createdJobs });
     } catch (err: any) {
       log.error("CONVERT", "Process error", err);
-      res.status(500).json({ error: err.message || "Failed to process conversions" });
+      res.status(500).json({ error: publicErrorMessage(err, "The conversion could not be started. Try again.") });
     }
   });
 
@@ -2616,14 +2552,14 @@ async function startServer() {
   });
 
   // Download converted file
-  app.get("/api/convert/download/:jobId", (req, res) => {
+  app.get("/api/convert/download/:jobId", async (req, res) => {
     const { jobId } = req.params;
     if (!isValidJobId(jobId)) {
       return res.status(400).send("Invalid job ID format");
     }
 
     const job = conversionJobs.get(jobId);
-    if (!job || job.status !== "completed" || !job.outputPath || !fs.existsSync(job.outputPath)) {
+    if (!job || job.status !== "completed" || !job.outputPath || !await touchFile(job.outputPath)) {
       return res.status(404).send("Converted file not found or still processing");
     }
 
@@ -2650,11 +2586,7 @@ async function startServer() {
     res.header("Content-Type", mimeTypes[ext] || "application/octet-stream");
     res.header("X-Content-Type-Options", "nosniff");
     res.setHeader('Cache-Control', 'no-store');
-    try { const now = new Date(); fs.utimesSync(job.outputPath, now, now); } catch {}
-    // sendFile handles range requests and read errors (a bare read stream would crash the process on error).
-    res.sendFile(job.outputPath, (error) => {
-      if (error && !res.headersSent) res.status(404).send("Converted file not found or still processing");
-    });
+    sendMediaFile(res, job.outputPath);
   });
 
   // Cancel conversion job or delete files
@@ -2693,8 +2625,7 @@ async function startServer() {
     };
 
     if (child) {
-      child.once('close', cleanupFiles);
-      try { child.kill("SIGKILL"); } catch { cleanupFiles(); }
+      void stopProcessTree(child).then(cleanupFiles);
     } else {
       cleanupFiles();
     }
@@ -2702,16 +2633,11 @@ async function startServer() {
     return res.json({ success: true, message: "Conversion job cancelled and removed" });
   });
 
-  // Global API error handler (prevents stack trace leaks)
-  app.use("/api", (err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-    log.error("API", "Request error", err);
-    res.status(err.status || 400).json({
-      error: err.message || "Request processing failed",
-    });
-  });
+  app.use("/api", (_req, res) => { res.status(404).json({ error: "This API address does not exist." }); });
 
   // Vite middleware for development
-  if (process.env.NODE_ENV !== "production") {
+  if (isDevelopment) {
+    const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
@@ -2734,13 +2660,28 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.join(process.cwd(), "dist");
-    app.use(express.static(distPath));
-    app.get("*", (req, res) => {
-      res.sendFile(path.join(distPath, "index.html"));
-    });
+    if (!client.ready) log.warn("CLIENT", 'dist/client is missing. Run "npm run build" to serve the web app.');
+    app.use((req, res, next) => client.fallback(req, res, next));
   }
 
+  // Last error handler: details go to the log, never to the response.
+  app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (res.headersSent) return next(err);
+    const status = Number.isInteger(err?.status) && err.status >= 400 && err.status < 600 ? err.status : 500;
+    if (status >= 500) log.error("HTTP", `${req.method} request failed`, err);
+    const message = err?.type === 'entity.parse.failed' ? 'The request body is not valid JSON.'
+      : err?.type === 'entity.too.large' ? 'The request is too large.'
+      : status < 500 ? 'The request is not valid.' : 'Something went wrong on the server. Try again.';
+    if (req.path.startsWith('/api')) res.status(status).json({ error: message });
+    else res.status(status).type('text/plain').send(message);
+  });
+
+  server.on('error', (error: NodeJS.ErrnoException) => {
+    if (error.code === 'EADDRINUSE') console.error(`Port ${PORT} is already in use. Stop the other program, or set PORT to a free port.`);
+    else if (error.code === 'EACCES') console.error(`Pullio is not allowed to use port ${PORT}. Set PORT to a number above 1024.`);
+    else console.error(`The server could not start: ${error.message}`);
+    process.exit(1);
+  });
   server.listen(PORT, HOST, () => {
     console.log(`Server running on http://${HOST}:${PORT}`);
     tryProcessNextJob();
@@ -2748,14 +2689,29 @@ async function startServer() {
   const shutdown = async () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    // Never hang on exit: the queue is saved first, and everything after that has a time limit.
+    setTimeout(() => process.exit(0), 10_000).unref();
     persistDownloadQueue(true); await downloadJournal.flush();
-    await Promise.all([...activeChildProcesses.keys()].map(stopDownloadProcess));
-    await Promise.all(activeDownloadWorkers.values());
+    pendingConversionQueue.length = 0;
+    await stopAllProcesses();
+    await Promise.allSettled(activeDownloadWorkers.values());
     await downloadJournal.flush();
-    server.close(); wss.close(); process.exit(0);
+    egressProxy.stop(); server.close(); wss.close(); removeToolFolder(); process.exit(0);
   };
-  process.once('SIGINT', () => void shutdown());
-  process.once('SIGTERM', () => void shutdown());
+  // SIGHUP also covers closing the console window on Windows.
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.once(signal, () => void shutdown());
+}
+
+/** Mark a file as recently used so the cleanup keeps it. False when it no longer exists. */
+async function touchFile(file: string): Promise<boolean> {
+  try { const now = new Date(); await fs.promises.utimes(file, now, now); return true; } catch { return fs.promises.access(file).then(() => true, () => false); }
+}
+
+/** Send a stored media file with range support, so audio can be scrubbed and downloads resumed. */
+function sendMediaFile(res: express.Response, file: string) {
+  res.sendFile(file, { dotfiles: 'allow' }, (error) => {
+    if (error && !res.headersSent) { res.removeHeader('Content-Disposition'); res.status(404).type('text/plain').send("The file is no longer available."); }
+  });
 }
 
 // Shared job failure helper — safe to call from inside callbacks
@@ -2790,13 +2746,23 @@ function getPendingDownloadQueueSnapshot() {
   return pendingDownloadQueue.map((jobId, index) => ({ jobId, queuePosition: index + 1 }));
 }
 
+const movedJobs = new Set<string>();
+let positionTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** Renumber the waiting jobs at once, but tell clients only about changes and only once per burst. */
 function refreshPendingDownloadQueuePositions() {
   pendingDownloadQueue.forEach((jobId, index) => {
     const job = jobQueue.get(jobId);
-    if (!job || job.status !== "queued") return;
+    if (!job || job.status !== "queued" || job.queuePosition === index + 1) return;
     job.queuePosition = index + 1;
-    broadcastJobUpdate(jobId, true);
+    movedJobs.add(jobId);
   });
+  if (!movedJobs.size || positionTimer) return;
+  positionTimer = setTimeout(() => {
+    positionTimer = undefined;
+    const changed = [...movedJobs]; movedJobs.clear();
+    for (const jobId of changed) if (jobQueue.get(jobId)?.status === 'queued') broadcastJobUpdate(jobId, true);
+  }, 50);
 }
 
 function removePendingDownloadJob(jobId: string) {
@@ -2854,11 +2820,14 @@ async function processDownloadJob(jobId: string) {
   const job = jobQueue.get(jobId);
   if (!job || job.status !== 'queued') { releaseDownloadSlot(jobId); return; }
   job.status = 'downloading'; job.queuePosition = undefined;
+  let run: EngineRun = { args: [], release: async () => {} };
   try {
     const demo = isDemoUrl(job.url);
+    if (!demo) run = await prepareEngineRun(job.url);
+    if (jobQueue.get(jobId) !== job || job.status !== 'downloading' || shuttingDown) return;
     await runDownloadWorker(job, {
-      directory: DOWNLOADS_DIR, executable: YT_DLP_PATH, format: getYtDlpFormatArg(job.itag, job.type),
-      runtimeArgs: demo ? [] : getYtDlpRuntimeArgs(), ffmpeg: ffmpegPath || '', ffmpegDirectory: FFMPEG_DIR,
+      directory: DOWNLOADS_DIR, executable: YT_DLP_PATH, format: job.type === 'video' && job.targetContainer === 'mp4' ? preferMp4Audio(getYtDlpFormatArg(job.itag, job.type)) : getYtDlpFormatArg(job.itag, job.type),
+      runtimeArgs: run.args, ffmpeg: ffmpegPath || '', ffmpegDirectory: FFMPEG_DIR,
       demo, processes: activeChildProcesses,
       current: () => jobQueue.get(jobId) === job && job.status === 'downloading' && !shuttingDown,
       update: (force) => broadcastJobUpdate(jobId, force),
@@ -2873,7 +2842,7 @@ async function processDownloadJob(jobId: string) {
         if (thumbnail && !job.thumbnail) { job.thumbnail = thumbnail; changed = true; }
         if (changed) broadcastJobUpdate(jobId, true);
       },
-      complete: (filePath) => {
+      complete: (filePath, size) => {
         const extension = path.extname(filePath).toLowerCase();
         const mime: Record<string, string> = {
           '.mp4': 'video/mp4', '.mkv': 'video/x-matroska', '.webm': 'video/webm', '.mov': 'video/quicktime',
@@ -2884,7 +2853,7 @@ async function processDownloadJob(jobId: string) {
         job.outputFileName = makeDownloadFileName(job, extension);
         job.mimeType = mime[extension] || 'application/octet-stream';
         job.status = 'completed'; job.stage = 'completed'; job.progress = 100; job.stageProgress = 100;
-        job.downloadedBytes = fs.statSync(filePath).size; job.totalBytes = job.downloadedBytes;
+        job.downloadedBytes = size; job.totalBytes = size;
         job.fileSize = formatBytes(job.downloadedBytes); job.bytesDownloaded = job.fileSize;
         job.speed = '0 MB/s'; job.eta = '00:00'; job.error = undefined; job.recoveryMessage = undefined;
         broadcastJobUpdate(jobId, true);
@@ -2921,12 +2890,16 @@ async function processDownloadJob(jobId: string) {
       setTimeout(() => { if (jobQueue.get(jobId) === job && job.status === 'queued') enqueueDownloadJob(jobId); }, 800);
     } else failJob(jobId, reason.startsWith('This download stopped') ? reason : classified.message);
   } finally {
+    await run.release((job.status as string) === 'completed');
     releaseDownloadSlot(jobId);
   }
 }
 
 // Automatic 1-minute Storage Cleanup Worker
-setInterval(() => {
+let sweeping = false;
+const sweepTimer = setInterval(async () => {
+  if (sweeping || shuttingDown) return;
+  sweeping = true;
   try {
     const now = Date.now();
     const expiryMs = 15 * 60 * 1000; // 15 minutes
@@ -2936,55 +2909,51 @@ setInterval(() => {
     const activeInputPaths = new Set(activeConversions.map((job) => path.resolve(job.inputPath)));
 
     // Clean downloads directory (each file is handled on its own so one failure cannot stop the sweep)
-    if (fs.existsSync(DOWNLOADS_DIR)) {
-      const files = fs.readdirSync(DOWNLOADS_DIR);
-      files.forEach((file) => { try {
-        const filePath = path.join(DOWNLOADS_DIR, file);
-        const stats = fs.statSync(filePath);
-        if (activeInputPaths.has(path.resolve(filePath))) return;
-        if (!stats.isFile() || archiveInputs.has(filePath)) return;
-        const fileJobId = file.split('.')[0];
-        const owner = jobQueue.get(fileJobId);
-        if (owner && ['downloading', 'queued', 'paused'].includes(owner.status)) return;
-        if (now - stats.mtimeMs > 24 * 60 * 60_000) {
-          fs.unlinkSync(filePath);
-          if (owner?.status === 'completed') {
-            owner.status = 'failed'; owner.stage = 'failed'; owner.error = 'The saved file expired after 24 hours. Retry to download it again.';
-            owner.filePath = undefined; owner.fileName = undefined; broadcastJobUpdate(owner.jobId, true);
-          }
+    for (const file of await fs.promises.readdir(DOWNLOADS_DIR).catch(() => [] as string[])) { try {
+      const filePath = path.join(DOWNLOADS_DIR, file);
+      const stats = await fs.promises.stat(filePath);
+      if (activeInputPaths.has(path.resolve(filePath))) continue;
+      if (!stats.isFile() || archiveInputs.has(filePath)) continue;
+      const fileJobId = file.split('.')[0];
+      const owner = jobQueue.get(fileJobId);
+      if (owner && ['downloading', 'queued', 'paused'].includes(owner.status)) continue;
+      if (now - stats.mtimeMs > 24 * 60 * 60_000) {
+        await fs.promises.unlink(filePath);
+        if (owner?.status === 'completed') {
+          owner.status = 'failed'; owner.stage = 'failed'; owner.error = 'The saved file expired after 24 hours. Retry to download it again.';
+          owner.filePath = undefined; owner.fileName = undefined; broadcastJobUpdate(owner.jobId, true);
         }
-      } catch {} });
-    }
+      }
+    } catch {} }
 
     // Clean uploads and converted directories
     const activeConversionIds = new Set(activeConversions.map((job) => job.jobId));
     const activeUploadIds = new Set(activeConversions.map((job) => job.uploadId));
-    [UPLOADS_DIR, CONVERTED_DIR].forEach((targetDir) => {
-      if (!fs.existsSync(targetDir)) return;
-      const cFiles = fs.readdirSync(targetDir);
-      cFiles.forEach((file) => { try {
+    for (const targetDir of [UPLOADS_DIR, CONVERTED_DIR]) {
+      for (const file of await fs.promises.readdir(targetDir).catch(() => [] as string[])) { try {
         const filePath = path.join(targetDir, file);
-        const stats = fs.statSync(filePath);
-        if (now - stats.mtimeMs <= expiryMs) return;
+        const stats = await fs.promises.stat(filePath);
+        if (now - stats.mtimeMs <= expiryMs) continue;
         // Leftover subtitle work folders (normally removed right after the download).
         if (stats.isDirectory()) {
-          if (targetDir === CONVERTED_DIR && /^subtitle-[0-9a-f-]{36}$/.test(file)) fs.rmSync(filePath, { recursive: true, force: true });
-          return;
+          if (targetDir === CONVERTED_DIR && /^subtitle-[0-9a-f-]{36}$/.test(file)) await fs.promises.rm(filePath, { recursive: true, force: true });
+          continue;
         }
-        if (!stats.isFile() || activeInputPaths.has(path.resolve(filePath))) return;
+        if (!stats.isFile() || activeInputPaths.has(path.resolve(filePath))) continue;
 
         const fileId = file.split("_")[0];
-        if (targetDir === UPLOADS_DIR && activeUploadIds.has(fileId)) return;
-        if (targetDir === CONVERTED_DIR && activeConversionIds.has(fileId)) return;
+        if (targetDir === UPLOADS_DIR && activeUploadIds.has(fileId)) continue;
+        if (targetDir === CONVERTED_DIR && activeConversionIds.has(fileId)) continue;
 
-        try { fs.unlinkSync(filePath); } catch {}
+        await fs.promises.unlink(filePath).catch(() => {});
         if (targetDir === UPLOADS_DIR) {
           uploadedFiles.delete(fileId);
         } else {
           conversionJobs.delete(fileId);
+          lastConvertBroadcastTime.delete(fileId);
         }
-      } catch {} });
-    });
+      } catch {} }
+    }
 
     // Forget finished conversion records whose output no longer exists (failed jobs never had one).
     for (const [jobId, job] of conversionJobs) {
@@ -2996,7 +2965,13 @@ setInterval(() => {
     }
   } catch (err) {
     console.error("Cleanup daemon encountered an error:", err);
+  } finally {
+    sweeping = false;
   }
 }, 60 * 1000);
+sweepTimer.unref();
 
-startServer();
+startServer().catch((error) => {
+  console.error(`Pullio could not start: ${error?.message || error}`);
+  process.exit(1);
+});

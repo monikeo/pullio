@@ -1,13 +1,13 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { useAppStore } from '../store/useAppStore';
-import { motion, AnimatePresence } from 'motion/react';
-import { 
-  Settings, Smartphone, CheckCircle2, Trash2, Heart, ExternalLink, Zap, 
+import { useAppState } from '../store/useAppStore';
+import {
+  Settings, Smartphone, CheckCircle2, Trash2, Heart, Zap,
   HelpCircle, ShieldCheck, KeyRound, Upload, Check, AlertCircle, Loader2,
-  ChevronDown, ChevronUp, FileText, Globe, RefreshCw, X, Bell
+  FileText, X, Bell
 } from 'lucide-react';
-import PwaInstallModal from './PwaInstallModal';
+import ConfirmButton from './ConfirmButton';
 import EngineStatusCard from './EngineStatusCard';
+import type { UserPreferences } from '../types';
 import { NotificationAccess, notificationAccess, requestNotificationAccess } from '../lib/notifications';
 
 interface CookieStatus {
@@ -19,10 +19,9 @@ interface CookieStatus {
 
 type QueueLimit = 1 | 2 | 3 | 4;
 
-export default function SettingsPanel() {
-  const { preferences, updatePreferences, clearHistory, resetPreferences, pwaInstallPrompt, triggerInstall, isPwaInstalled } = useAppStore();
+export default function SettingsPanel({ onShowInstallHelp }: { onShowInstallHelp: () => void }) {
+  const { preferences, updatePreferences, clearHistory, resetPreferences, pwaInstallPrompt, triggerInstall, isPwaInstalled } = useAppState('preferences', 'updatePreferences', 'clearHistory', 'resetPreferences', 'pwaInstallPrompt', 'triggerInstall', 'isPwaInstalled');
   const [clearedMessage, setClearedMessage] = useState(false);
-  const [isPwaModalOpen, setIsPwaModalOpen] = useState(false);
   const [isSavingQueueLimit, setIsSavingQueueLimit] = useState(false);
   const [queueLimitMessage, setQueueLimitMessage] = useState<{ text: string; isError?: boolean } | null>(null);
   const [filenameTemplateInput, setFilenameTemplateInput] = useState(preferences.filenameTemplate);
@@ -145,11 +144,8 @@ export default function SettingsPanel() {
   };
 
   const handleInstallClick = () => {
-    if (pwaInstallPrompt) {
-      triggerInstall();
-    } else {
-      setIsPwaModalOpen(true);
-    }
+    if (pwaInstallPrompt) void triggerInstall();
+    else onShowInstallHelp();
   };
 
   const handleSaveCookie = async () => {
@@ -244,15 +240,9 @@ export default function SettingsPanel() {
   };
 
   return (
-    <>
-      <motion.div
-        initial={{ opacity: 0, y: 15 }}
-        animate={{ opacity: 1, y: 0 }}
-        exit={{ opacity: 0, y: -15 }}
-        className="glass-panel p-6 sm:p-8 w-full max-w-4xl mx-auto mt-6 flex flex-col gap-6 sm:gap-8"
-      >
+      <div className="glass-panel p-4 sm:p-8 w-full max-w-4xl mx-auto mt-6 flex flex-col gap-6 sm:gap-8">
         <div className="flex items-center gap-2 pb-4 border-b border-white/10">
-          <Settings className="size-5 text-[var(--accent)]" />
+          <Settings className="size-5 text-[var(--accent-ink)]" />
           <h2 className="text-base font-bold text-white tracking-wide">Application Preferences</h2>
         </div>
 
@@ -299,18 +289,18 @@ export default function SettingsPanel() {
         <div className="p-5 rounded-[12px] bg-white/5 border border-white/10 flex flex-col gap-4">
           <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
-              <div className="size-9 rounded-[8px] bg-[var(--accent)]/15 border border-[var(--accent)]/30 flex items-center justify-center text-[var(--accent)] shrink-0">
+              <div className="size-9 rounded-[8px] bg-[var(--accent)]/15 border border-[var(--accent)]/30 flex items-center justify-center text-[var(--accent-ink)] shrink-0">
                 <KeyRound className="size-4" />
               </div>
               <div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                   <h3 className="text-sm font-bold text-white">Platform Authentication (Cookies)</h3>
                   {cookieStatus.configured ? (
-                    <span className="text-[10px] bg-green-500/20 text-green-400 border border-green-500/30 px-2 py-0.5 rounded-full font-bold flex items-center gap-1">
+                    <span className="text-[10px] bg-green-500/20 text-green-400 border border-green-500/30 px-2 py-0.5 rounded-full font-bold flex items-center gap-1 whitespace-nowrap">
                       <Check className="size-2.5" /> Active
                     </span>
                   ) : (
-                    <span className="text-[10px] bg-amber-500/20 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded-full font-bold">
+                    <span className="text-[10px] bg-amber-500/20 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded-full font-bold whitespace-nowrap">
                       Not Configured
                     </span>
                   )}
@@ -323,20 +313,21 @@ export default function SettingsPanel() {
 
             {cookieStatus.configured && (
               <div className="flex items-center gap-2 shrink-0">
-                <button
-                  onClick={handleClearCookies}
+                <ConfirmButton
+                  onConfirm={() => void handleClearCookies()}
+                  confirmLabel="Remove all cookies"
                   disabled={isClearingCookie}
                   className="px-3 py-1.5 rounded-[8px] bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 text-red-300 text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-wait"
                 >
                   {isClearingCookie ? 'Clearing…' : 'Clear Cookies'}
-                </button>
+                </ConfirmButton>
               </div>
             )}
           </div>
 
           {cookieStatus.configured && cookieStatus.domains.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5 p-2.5 rounded-[8px] bg-black/40 border border-white/5 text-[11px] font-mono text-gray-300">
-              <span className="text-gray-500 font-sans font-bold">Active Domains:</span>
+              <span className="text-gray-400 font-sans font-bold">Active Domains:</span>
               {cookieStatus.domains.map((dom) => (
                 <span key={dom} className="pl-2 pr-0.5 py-0.5 rounded bg-white/10 text-white font-bold inline-flex items-center gap-1">
                   {dom}
@@ -344,7 +335,7 @@ export default function SettingsPanel() {
                     type="button"
                     onClick={() => void handleRemoveCookieDomain(dom)}
                     disabled={removingDomain !== null}
-                    className="p-0.5 rounded hover:bg-red-500/30 text-gray-400 hover:text-red-200 cursor-pointer disabled:opacity-40"
+                    className="size-6 flex items-center justify-center rounded hover:bg-red-500/30 text-gray-400 hover:text-red-200 cursor-pointer disabled:opacity-40"
                     aria-label={`Remove cookies for ${dom}`}
                     title={`Remove cookies for ${dom}`}
                   >
@@ -352,7 +343,7 @@ export default function SettingsPanel() {
                   </button>
                 </span>
               ))}
-              <span className="text-gray-500 ml-auto">
+              <span className="text-gray-400 ml-auto">
                 File: {Math.round(cookieStatus.size / 1024 * 10) / 10} KB
               </span>
             </div>
@@ -360,15 +351,17 @@ export default function SettingsPanel() {
 
           {/* Cookie Input Area */}
           <div className="flex flex-col gap-2">
-            <div className="flex items-center justify-between text-xs">
-              <label className="font-bold text-gray-300 flex items-center gap-1.5">
-                <FileText className="size-3.5 text-[var(--accent)]" />
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs">
+              <label htmlFor="cookie-input" className="font-bold text-gray-300 flex items-center gap-1.5">
+                <FileText className="size-3.5 text-[var(--accent-ink)] shrink-0" />
                 Add a platform session cookie or cookies.txt content:
               </label>
 
               <button
+                type="button"
+                aria-expanded={showInstructions}
                 onClick={() => setShowInstructions(!showInstructions)}
-                className="text-[11px] text-[var(--accent)] hover:underline flex items-center gap-1 cursor-pointer"
+                className="text-[11px] min-h-6 text-[var(--accent-ink)] hover:underline flex items-center gap-1 cursor-pointer"
               >
                 <HelpCircle className="size-3" />
                 {showInstructions ? 'Hide Instructions' : 'How to export browser cookies'}
@@ -376,14 +369,8 @@ export default function SettingsPanel() {
             </div>
 
             {/* Quick Helper Accordion */}
-            <AnimatePresence>
               {showInstructions && (
-                <motion.div
-                  initial={{ opacity: 0, height: 0 }}
-                  animate={{ opacity: 1, height: 'auto' }}
-                  exit={{ opacity: 0, height: 0 }}
-                  className="p-3.5 rounded-[8px] bg-indigo-950/30 border border-indigo-500/20 text-xs text-indigo-200 flex flex-col gap-2 overflow-hidden"
-                >
+                <div className="fade-in p-3.5 rounded-[8px] bg-indigo-950/30 border border-indigo-500/20 text-xs text-indigo-200 flex flex-col gap-2">
                   <p className="font-bold text-white flex items-center gap-1.5">
                     <ShieldCheck className="size-3.5 text-indigo-400" />
                     Export a session only from an account you own or are authorized to use:
@@ -394,25 +381,29 @@ export default function SettingsPanel() {
                     <li>Select the matching target domain below, then upload the exported file or paste its contents.</li>
                     <li>Treat exported cookies like passwords. A platform challenge or restricted video may still be unavailable.</li>
                   </ol>
-                </motion.div>
+                </div>
               )}
-            </AnimatePresence>
 
             <textarea
+              id="cookie-input"
+              spellCheck={false}
+              autoComplete="off"
+              autoCapitalize="off"
               value={cookieInput}
               onChange={(e) => setCookieInput(e.target.value)}
               placeholder="Paste platform cookie data or Netscape cookies.txt content here..."
               rows={3}
-              className="w-full bg-black/60 border border-white/10 rounded-[8px] p-3 text-xs font-mono text-gray-200 placeholder:text-gray-600 outline-none focus:border-[var(--accent)] resize-y"
+              className="w-full bg-black/60 border border-white/10 rounded-[8px] p-3 text-xs font-mono text-gray-200 placeholder:text-gray-400 outline-none focus:border-[var(--accent)] resize-y"
             />
 
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-1">
-              <div className="flex items-center gap-2">
-                <span className="text-[11px] text-gray-400 font-bold">Target Domain:</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <label htmlFor="cookie-domain" className="text-[11px] text-gray-400 font-bold">Target Domain:</label>
                 <select
+                  id="cookie-domain"
                   value={cookieDomain}
                   onChange={(e) => setCookieDomain(e.target.value)}
-                  className="bg-black/60 border border-white/10 rounded-[6px] px-2 py-1 text-xs text-gray-200 outline-none focus:border-[var(--accent)]"
+                  className="min-w-0 max-w-full bg-black/60 border border-white/10 rounded-[6px] px-2 py-1 text-xs text-gray-200 outline-none focus:border-[var(--accent)]"
                 >
                   <option value=".bilibili.com">.bilibili.com (Bilibili)</option>
                   <option value=".douyin.com">.douyin.com (Douyin 抖音)</option>
@@ -432,7 +423,7 @@ export default function SettingsPanel() {
                   type="file"
                   ref={fileInputRef}
                   onChange={handleFileUpload}
-                  accept=".txt"
+                  accept=".txt,text/plain"
                   className="hidden"
                 />
                 <button
@@ -448,7 +439,7 @@ export default function SettingsPanel() {
               <button
                 onClick={handleSaveCookie}
                 disabled={isSavingCookie || !cookieInput.trim()}
-                className="px-4 py-2 rounded-[8px] bg-[var(--accent)] text-[var(--accent-text)] text-xs font-bold uppercase tracking-wider transition-all btn-accent cursor-pointer disabled:opacity-40 flex items-center justify-center gap-1.5 shadow min-h-[36px]"
+                className="px-4 py-2 rounded-[8px] text-xs font-bold uppercase tracking-wider transition-all btn-accent cursor-pointer disabled:opacity-40 flex items-center justify-center gap-1.5 shadow min-h-[36px]"
               >
                 {isSavingCookie ? (
                   <>
@@ -465,9 +456,8 @@ export default function SettingsPanel() {
             </div>
 
             {cookieMsg && (
-              <motion.div
-                initial={{ opacity: 0, y: 5 }}
-                animate={{ opacity: 1, y: 0 }}
+              <div
+                role={cookieMsg.isError ? 'alert' : 'status'}
                 className={`p-2.5 rounded-[8px] text-xs font-medium flex items-center gap-2 ${
                   cookieMsg.isError 
                     ? 'bg-red-950/40 border border-red-500/30 text-red-300' 
@@ -479,8 +469,8 @@ export default function SettingsPanel() {
                 ) : (
                   <CheckCircle2 className="size-3.5 text-green-400 shrink-0" />
                 )}
-                <span>{cookieMsg.text}</span>
-              </motion.div>
+                <span className="min-w-0 break-words">{cookieMsg.text}</span>
+              </div>
             )}
           </div>
         </div>
@@ -505,9 +495,9 @@ export default function SettingsPanel() {
                   placeholder="{title} - {platform}"
                   className="min-w-0 flex-1 bg-black/60 border border-white/10 rounded-[8px] px-3 py-2 text-xs text-neutral-100 outline-none focus:border-[var(--accent)]"
                 />
-                <button type="button" onClick={handleSaveFilenameTemplate} className="px-4 py-2 bg-[var(--accent)] text-black rounded-[8px] text-xs font-bold hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white">Save template</button>
+                <button type="button" onClick={handleSaveFilenameTemplate} className="px-4 py-2 rounded-[8px] text-xs btn-accent cursor-pointer">Save template</button>
               </div>
-              <p id="filename-template-help" className="text-[10px] text-gray-500">Tokens: {'{title}'} · {'{platform}'} · {'{date}'} · {'{quality}'} · {'{ext}'}. Example: {'{title}'} - {'{platform}'} - {'{quality}'}</p>
+              <p id="filename-template-help" className="text-[10px] text-gray-400">Tokens: {'{title}'} · {'{platform}'} · {'{date}'} · {'{quality}'} · {'{ext}'}. Example: {'{title}'} - {'{platform}'} - {'{quality}'}</p>
               <p id="filename-template-preview" className="text-[10px] text-neutral-400">Preview: <span className="text-neutral-200">{(() => {
                 const preview = filenameTemplateInput.replaceAll('{title}', 'Summer clip').replaceAll('{platform}', 'youtube').replaceAll('{date}', new Date().toISOString().slice(0, 10)).replaceAll('{quality}', '1080p').replaceAll('{ext}', 'mp4') || 'Summer clip - youtube';
                 return filenameTemplateInput.includes('{ext}') ? preview : `${preview}.mp4`;
@@ -516,11 +506,12 @@ export default function SettingsPanel() {
             </div>
             {/* Default Format */}
             <div className="p-4 rounded-[10px] bg-white/5 border border-white/5 flex flex-col gap-2">
-              <label className="text-xs font-bold text-white block">Default Video Quality Preset</label>
-              <p className="text-[11px] text-gray-400">Automatically select this resolution when available</p>
+              <label htmlFor="default-format" className="text-xs font-bold text-white block">Default Quality Preset</label>
+              <p className="text-[11px] text-gray-400">Automatically select this quality when available</p>
               <select
+                id="default-format"
                 value={preferences.defaultFormat}
-                onChange={(e) => updatePreferences({ defaultFormat: e.target.value as any })}
+                onChange={(e) => updatePreferences({ defaultFormat: e.target.value as UserPreferences['defaultFormat'] })}
                 className="w-full mt-2 bg-black/60 border border-white/10 rounded-[8px] px-3 py-2 text-xs font-bold text-neutral-200 outline-none focus:border-[var(--accent)]"
               >
                 <option value="best">Best Available (Source Max)</option>
@@ -537,11 +528,12 @@ export default function SettingsPanel() {
 
             {/* Default Container */}
             <div className="p-4 rounded-[10px] bg-white/5 border border-white/5 flex flex-col gap-2">
-              <label className="text-xs font-bold text-white block">Target Media Container</label>
+              <label htmlFor="default-container" className="text-xs font-bold text-white block">Target Media Container</label>
               <p className="text-[11px] text-gray-400">Preferred output file container</p>
               <select
+                id="default-container"
                 value={preferences.defaultContainer}
-                onChange={(e) => updatePreferences({ defaultContainer: e.target.value as any })}
+                onChange={(e) => updatePreferences({ defaultContainer: e.target.value as UserPreferences['defaultContainer'] })}
                 className="w-full mt-2 bg-black/60 border border-white/10 rounded-[8px] px-3 py-2 text-xs font-bold text-neutral-200 outline-none focus:border-[var(--accent)]"
               >
                 <option value="mp4">MP4 (Universal Compatibility)</option>
@@ -567,7 +559,7 @@ export default function SettingsPanel() {
                 <option value={3}>3 downloads</option>
                 <option value={4}>4 downloads · fastest queue</option>
               </select>
-              <p className="text-[10px] text-gray-500">Lowering the limit does not interrupt transfers already running.</p>
+              <p className="text-[10px] text-gray-400">Lowering the limit does not interrupt transfers already running.</p>
               {queueLimitMessage && (
                 <p className={`text-[10px] leading-relaxed ${queueLimitMessage.isError ? 'text-red-300' : 'text-emerald-300'}`} role={queueLimitMessage.isError ? 'alert' : 'status'}>
                   {queueLimitMessage.text}
@@ -578,16 +570,16 @@ export default function SettingsPanel() {
 
           {/* Toggles */}
           <div className="flex flex-col gap-3 pt-2">
-            <label className="flex items-center justify-between p-3.5 bg-white/5 border border-white/5 rounded-[10px] cursor-pointer">
+            <label className="flex items-center justify-between gap-3 p-3.5 bg-white/5 border border-white/5 rounded-[10px] cursor-pointer">
               <div>
                 <span className="text-xs font-bold text-white block">Auto-Analyze on Paste</span>
-                <span className="text-[11px] text-gray-400">Automatically start analyzing when clicking Paste button</span>
+                <span className="text-[11px] text-gray-400">Start analyzing as soon as a link is pasted or typed</span>
               </div>
               <input
                 type="checkbox"
                 checked={preferences.autoAnalyzeOnPaste}
                 onChange={(e) => updatePreferences({ autoAnalyzeOnPaste: e.target.checked })}
-                className="size-4 accent-[var(--accent)] rounded cursor-pointer"
+                className="size-5 accent-[var(--accent)] rounded cursor-pointer shrink-0"
               />
             </label>
             <label className="flex items-center justify-between gap-3 p-3.5 bg-white/5 border border-white/5 rounded-[10px] cursor-pointer">
@@ -599,12 +591,12 @@ export default function SettingsPanel() {
                 type="checkbox"
                 checked={preferences.embedMetadata}
                 onChange={(e) => updatePreferences({ embedMetadata: e.target.checked })}
-                className="size-4 accent-[var(--accent)] rounded cursor-pointer shrink-0"
+                className="size-5 accent-[var(--accent)] rounded cursor-pointer shrink-0"
               />
             </label>
             <label className="flex items-center justify-between gap-3 p-3.5 bg-white/5 border border-white/5 rounded-[10px] cursor-pointer">
               <div>
-                <span className="text-xs font-bold text-white flex items-center gap-1.5"><Bell className="size-3.5 text-[var(--accent)]" /> Notify When Finished</span>
+                <span className="text-xs font-bold text-white flex items-center gap-1.5"><Bell className="size-3.5 text-[var(--accent-ink)]" /> Notify When Finished</span>
                 <span className="text-[11px] text-gray-400">
                   {notifyAccess === 'unsupported' ? 'This browser does not support notifications.'
                     : notifyAccess === 'denied' ? 'Notifications are blocked. Allow them for this site in your browser settings.'
@@ -616,7 +608,7 @@ export default function SettingsPanel() {
                 checked={preferences.notifyOnComplete && notifyAccess !== 'denied' && notifyAccess !== 'unsupported'}
                 disabled={notifyAccess === 'denied' || notifyAccess === 'unsupported'}
                 onChange={(e) => void handleNotificationToggle(e.target.checked)}
-                className="size-4 accent-[var(--accent)] rounded cursor-pointer shrink-0 disabled:cursor-not-allowed disabled:opacity-40"
+                className="size-5 accent-[var(--accent)] rounded cursor-pointer shrink-0 disabled:cursor-not-allowed disabled:opacity-40"
               />
             </label>
           </div>
@@ -627,33 +619,31 @@ export default function SettingsPanel() {
           <h3 className="text-xs font-bold uppercase tracking-widest text-neutral-400">
             Data &amp; Privacy
           </h3>
-          <div className="flex items-center justify-between p-4 bg-white/5 border border-white/5 rounded-[10px]">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3 p-4 bg-white/5 border border-white/5 rounded-[10px]">
+            <div className="min-w-0 flex-1 basis-52">
               <h4 className="text-xs font-bold text-white">Clear Local Storage &amp; History</h4>
-              <p className="text-[11px] text-gray-400 mt-0.5">Remove saved download history and cached preferences</p>
+              <p className="text-[11px] text-gray-400 mt-0.5">Remove saved download history and reset these preferences on this device</p>
             </div>
-            <button
-              onClick={handleClearCache}
-              className="flex items-center gap-1.5 px-3 py-2 bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/20 rounded-[8px] text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer min-h-[36px]"
+            <ConfirmButton
+              onConfirm={handleClearCache}
+              confirmLabel="Delete history and settings"
+              className="flex items-center gap-1.5 px-3 py-2 bg-red-500/10 hover:bg-red-500/20 text-red-300 border border-red-500/20 rounded-[8px] text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer min-h-[36px]"
             >
               <Trash2 className="size-3.5" />
               {clearedMessage ? 'Cleared!' : 'Clear Data'}
-            </button>
+            </ConfirmButton>
           </div>
         </div>
 
         {/* Architecture Credits */}
         <div className="text-center pt-4 border-t border-white/5 flex flex-col gap-2">
-          <p className="text-xs text-gray-500 flex items-center justify-center gap-1.5">
+          <p className="text-xs text-gray-400 flex items-center justify-center gap-1.5">
             Crafted with <Heart className="size-3.5 text-red-500 fill-current" /> by <strong className="text-white">KEO MONI</strong>
           </p>
-          <p className="text-[10px] text-gray-600 font-mono">
-            Powered by yt-dlp native engine, static FFmpeg 5.x &amp; Vite PWA
+          <p className="text-[10px] text-gray-400 font-mono">
+            Powered by yt-dlp, FFmpeg &amp; Vite PWA
           </p>
         </div>
-      </motion.div>
-
-      <PwaInstallModal isOpen={isPwaModalOpen} onClose={() => setIsPwaModalOpen(false)} />
-    </>
+      </div>
   );
 }

@@ -48,10 +48,11 @@
       line-height: 1.6;
       margin-bottom: 28px;
     }
-    button {
-      background: linear-gradient(135deg, #6366f1 0%, #a855f7 100%);
-      color: white;
-      border: none;
+    a.retry {
+      display: block;
+      background: #ffffff;
+      color: #050505;
+      text-decoration: none;
       padding: 12px 24px;
       border-radius: 10px;
       font-weight: 600;
@@ -60,8 +61,12 @@
       width: 100%;
       transition: opacity 0.2s;
     }
-    button:hover {
+    a.retry:hover {
       opacity: 0.9;
+    }
+    a.retry:focus-visible {
+      outline: 2px solid #ffffff;
+      outline-offset: 3px;
     }
   </style>
 </head>
@@ -70,7 +75,7 @@
     <img class="icon" src="/favicon.svg" alt="Pullio" width="64" height="64">
     <h1>You're Offline</h1>
     <p>Pullio needs an active internet connection to communicate with media extractors and download streams. Please check your network.</p>
-    <button onclick="window.location.reload()">Retry Connection</button>
+    <a class="retry" href="/">Retry Connection</a>
   </div>
 </body>
 </html>

@@ -1,5 +1,5 @@
 export interface ClassifiedError {
-  category: 'BOT_CHECK' | 'RATE_LIMIT' | 'AUTH_REQUIRED' | 'PRIVATE_VIDEO' | 'GEO_BLOCKED' | 'FORMAT_UNAVAILABLE' | 'NOT_FOUND' | 'TIMEOUT' | 'UNKNOWN';
+  category: 'BOT_CHECK' | 'RATE_LIMIT' | 'AUTH_REQUIRED' | 'PRIVATE_VIDEO' | 'GEO_BLOCKED' | 'FORMAT_UNAVAILABLE' | 'NOT_FOUND' | 'TIMEOUT' | 'DISK_FULL' | 'ENGINE_MISSING' | 'UNKNOWN';
   message: string;
   retryable: boolean;
   suggestedFallback?: string;
@@ -24,13 +24,28 @@ function providerFromMessage(text: string, fallback: string): string {
   return Object.keys(PROVIDER_NAMES).find((key) => extractor.includes(key) || (key === 'xiaohongshu' && extractor.includes('xhs'))) || fallback;
 }
 
+/** Remove the command line and server file locations from text that may be shown to a user. */
+export function withoutServerDetails(text: string): string {
+  return text
+    .replace(/^Command failed:.*$/gim, '')
+    .replace(/["']?\b[a-z]:[\\/](?:[^\s"'<>|:*?]+[\\/])*[^\s"'<>|:*?]*["']?/gi, 'the server folder')
+    .replace(/(^|[\s"'(])\/(?:home|root|Users|var|tmp|usr|opt|app|srv|mnt|private|data)\/[^\s"')]*/g, '$1the server folder')
+    .trim();
+}
+
 /** Categorize yt-dlp stderr output into user-friendly diagnostic messages. */
 export function classifyMediaError(rawError: string | Error | any, provider = 'generic'): ClassifiedError {
-  const combined = `${rawError?.stderr || ''} ${rawError?.message || ''} ${String(rawError || '')}`;
-  const str = combined.toLowerCase();
+  if (rawError?.code === 'ENOENT') {
+    return { category: 'ENGINE_MISSING', message: 'The download engine (yt-dlp) is missing on the server. Run "npm install" in the Pullio folder, then restart it.', retryable: false };
+  }
+  // The command line repeats the link and every option, so it must not take part in matching.
+  const combined = `${rawError?.stderr || ''} ${rawError?.message || ''} ${typeof rawError === 'string' ? rawError : ''}`.replace(/^\s*Command failed:.*$/gim, ' ');
+  // Links and "[site] video-id:" prefixes can contain numbers such as 403 or 429.
+  const str = combined.toLowerCase().replace(/https?:\/\/[^\s'"]+/g, ' ').replace(/(\[[a-z0-9:_+-]+\])\s+[^\s:]+:/g, '$1 ');
   // yt-dlp appends help text such as "Use --cookies, --username and --password"; option names
   // must not be mistaken for the actual problem (e.g. a "password-protected" video).
-  const prose = str.replace(/--[a-z][a-z0-9-]*/g, ' ').replace(/https?:\/\/\S+/g, ' ');
+  const prose = str.replace(/--[a-z][a-z0-9-]*/g, ' ');
+  const httpStatus = (code: number) => new RegExp(`\\b${code}\\b`).test(str);
   const platform = providerFromMessage(combined, provider);
   const name = PROVIDER_NAMES[platform] || 'The platform';
   const cookieDomain = COOKIE_DOMAINS[platform];
@@ -38,7 +53,24 @@ export function classifyMediaError(rawError: string | Error | any, provider = 'g
     ? `Sign in to ${name} in your browser, export its cookies, and save them in Settings for ${cookieDomain}.`
     : 'Sign in to the site in your browser, export its cookies, and save them in Settings.';
 
-  if (platform === 'bilibili' && (str.includes('412') || str.includes('precondition failed'))) {
+  // On Linux and macOS yt-dlp runs with the system's Python and refuses to start with an old one.
+  if (/unsupported version of python|env: .?python3.?: no such file/.test(str)) {
+    return { category: 'ENGINE_MISSING', message: 'The download engine (yt-dlp) needs Python 3.11 or newer on the server. Install it as python3, then retry.', retryable: false };
+  }
+
+  if (/unable to create directory|unable to open for writing|read-only file system/.test(str)) {
+    return { category: 'UNKNOWN', message: 'The server cannot write to its downloads folder. Check that the folder exists and can be written to, then retry.', retryable: false };
+  }
+
+  if (/no space left on device|errno 28|disk full|not enough space on the disk/.test(str)) {
+    return { category: 'DISK_FULL', message: 'The server ran out of disk space. Clear finished transfers or free some space, then retry.', retryable: false };
+  }
+
+  if (/unable to obtain file audio codec|does not contain an audio stream/.test(str)) {
+    return { category: 'FORMAT_UNAVAILABLE', message: 'This video has no sound, so there is no audio to save. Download the video instead.', retryable: false };
+  }
+
+  if (platform === 'bilibili' && (httpStatus(412) || str.includes('precondition failed'))) {
     return {
       category: 'AUTH_REQUIRED',
       message: 'Bilibili returned HTTP 412 (a precondition or security check). Confirm the video opens in your browser; if it is account-restricted, configure your own valid Bilibili session cookies. This app cannot bypass platform challenges.',
@@ -57,7 +89,7 @@ export function classifyMediaError(rawError: string | Error | any, provider = 'g
   if (
     (platform === 'douyin' || str.includes('iesdouyin')) &&
     (str.includes('verify') || str.includes('验证') || str.includes('captcha') || str.includes('slide') || str.includes('risk control') ||
-      str.includes('风险') || str.includes('ttwid') || str.includes('s_v_web_id') || str.includes('403') || str.includes('412'))
+      str.includes('风险') || str.includes('ttwid') || str.includes('s_v_web_id') || httpStatus(403) || httpStatus(412))
   ) {
     return {
       category: 'BOT_CHECK',
@@ -66,7 +98,7 @@ export function classifyMediaError(rawError: string | Error | any, provider = 'g
     };
   }
 
-  if (str.includes('429') || str.includes('too many requests') || str.includes('rate-limit') || str.includes('rate limit')) {
+  if (httpStatus(429) || str.includes('too many requests') || str.includes('rate-limit') || str.includes('rate limit')) {
     return {
       category: 'RATE_LIMIT',
       message: `${name} is limiting requests right now (HTTP 429). Wait a few minutes before queueing more downloads.`,
@@ -114,7 +146,7 @@ export function classifyMediaError(rawError: string | Error | any, provider = 'g
     };
   }
 
-  if (platform === 'bilibili' && str.includes('403')) {
+  if (platform === 'bilibili' && httpStatus(403)) {
     return {
       category: 'AUTH_REQUIRED',
       message: 'Bilibili denied access (HTTP 403). Check that the video opens for your account; if it is account-restricted, configure your own valid Bilibili session cookies. This app cannot bypass platform challenges.',
@@ -138,7 +170,7 @@ export function classifyMediaError(rawError: string | Error | any, provider = 'g
     };
   }
 
-  if (str.includes('403') || str.includes('forbidden')) {
+  if (httpStatus(403) || str.includes('forbidden')) {
     return {
       category: 'AUTH_REQUIRED',
       message: `${name} denied access (HTTP 403). Retry in a moment; if it keeps failing, check that the link opens in your browser and update the download engine in Settings.`,
@@ -146,7 +178,7 @@ export function classifyMediaError(rawError: string | Error | any, provider = 'g
     };
   }
 
-  if (str.includes('412') || str.includes('precondition failed')) {
+  if (httpStatus(412) || str.includes('precondition failed')) {
     return {
       category: 'AUTH_REQUIRED',
       message: `${name} returned HTTP 412 (a precondition or security check). Confirm the link opens in your browser and retry only if the platform permits access. This app cannot bypass platform challenges.`,
@@ -202,7 +234,7 @@ export function classifyMediaError(rawError: string | Error | any, provider = 'g
   if (prose.includes('requested format is not available') || prose.includes('format not available')) {
     return {
       category: 'FORMAT_UNAVAILABLE',
-      message: 'The requested resolution stream was not provided by the host. Auto-retrying with best standard stream...',
+      message: 'The site does not offer this quality for this media anymore. Analyze the link again and choose another quality.',
       retryable: true,
       suggestedFallback: 'best',
     };
@@ -232,8 +264,7 @@ export function classifyMediaError(rawError: string | Error | any, provider = 'g
     };
   }
 
-  let cleanMsg = rawError?.stderr || rawError?.message || String(rawError || '');
-  cleanMsg = cleanMsg.replace(/^Command failed:.*?yt-dlp(\.exe)?\s+/is, '');
+  const cleanMsg = withoutServerDetails(rawError?.stderr || rawError?.message || String(rawError || ''));
   const lines = cleanMsg.split(/[\r\n]+/).map((line: string) => line.trim()).filter((line: string) => line.length > 0);
   const errorLine = lines.find((line: string) => line.startsWith('ERROR:')) || lines[0] || 'Failed to process media request.';
 

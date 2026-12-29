@@ -189,12 +189,20 @@ export function buildAudioEnhancementFilters(settings: AudioEnhancementSettings,
   return filters;
 }
 
+const VORBIS_QUALITY: Record<string, string> = { '320k': '9', '256k': '8', '192k': '6', '128k': '4' };
+
+/**
+ * Vorbis quality levels match the listed bitrates for stereo. A fixed bitrate makes the encoder
+ * refuse mono and low sample rate files, for which 192 or 320 kbps is out of its range.
+ */
+export function vorbisArgs(bitrate: string): string[] { return ['-c:a', 'libvorbis', '-q:a', VORBIS_QUALITY[bitrate] || '6']; }
+
 export function getAudioEncoderArgs(format: AudioExportFormat, quality: string): string[] {
   validateAudioExport(format, quality);
   switch (format) {
     case 'mp3': return ['-c:a', 'libmp3lame', '-b:a', quality];
     case 'm4a': return ['-c:a', 'aac', '-b:a', quality, '-movflags', '+faststart'];
-    case 'ogg': return ['-c:a', 'libvorbis', '-b:a', quality];
+    case 'ogg': return vorbisArgs(quality);
     case 'opus': return ['-c:a', 'libopus', '-b:a', quality, '-ar', '48000'];
     case 'aac': return ['-c:a', 'aac', '-b:a', quality, '-f', 'adts'];
     case 'wav': return ['-c:a', quality === '24bit' ? 'pcm_s24le' : 'pcm_s16le', '-ar', quality === '24bit' ? '48000' : '44100'];

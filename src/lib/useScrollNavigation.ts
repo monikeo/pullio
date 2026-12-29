@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
+
+const setHidden = (hidden: boolean) => { document.documentElement.toggleAttribute('data-nav-hidden', hidden); };
 
 // Direction changes need deliberate movement, so touch jitter and elastic
 // overscroll do not repeatedly toggle the app chrome.
 export function useScrollNavigation(resetKey: string) {
-  const [hidden, setHidden] = useState(false);
   useEffect(() => {
     setHidden(false);
     const compact = window.matchMedia('(max-width: 1023px)');
@@ -39,5 +40,4 @@ export function useScrollNavigation(resetKey: string) {
       document.removeEventListener('focusin', onFocus);
     };
   }, [resetKey]);
-  return hidden;
 }

@@ -1,0 +1,213 @@
+# Pullio audit
+
+Run on 28–29 December 2026 on Windows 11 with Node 22.18, on branch `audit/full-pass`. All tests used temporary storage and spare ports. No saved cookies were read or used.
+
+**Status words:** PASS = ran and worked. FIXED = was broken, was repaired, then ran and worked. BLOCKED = needs something from you. NOT TESTED = could not be run here.
+
+## 1. Results
+
+### Checks
+
+| Check | Before | After |
+| :--- | :--- | :--- |
+| `npm run lint` | PASS | PASS |
+| `npm run test:audio` | 11 of 11 | 11 of 11 |
+| `npm run test:server` | 14 of 14 | 34 of 34 (20 new) |
+| `npm run test:e2e` (new) | did not exist | 28 of 28 in Chromium |
+| `npm run build` | PASS | PASS |
+| `npm audit` | 15 problems (3 critical, 7 high) | 0 |
+| API checks | 31 of 51 | 51 of 51 |
+| Conversion checks | 29 of 43 | 43 of 43 |
+| Audio Studio checks | 34 of 36 | 36 of 36 |
+| Transfer checks | 16 of 17 | 17 of 17 |
+| Process clean-up checks | 1 of 5 | 5 of 5 |
+
+### Downloader
+
+| Feature | Status | Evidence |
+| :--- | :--- | :--- |
+| Analyze, quality choice, download, save file | PASS | Browser test in Chromium, Firefox, WebKit, and an iPhone profile; real YouTube video |
+| MP4 sound | FIXED | YouTube MP4s contained Opus sound, which several players cannot play. Now AAC when the site offers it |
+| File name with `{quality}` | FIXED | The name contained the whole menu label (`144p · 192×144 · 15 fps · vp09 ·`); now `144p` |
+| Playlists, track selection, 400 tracks | PASS | Browser tests |
+| Batch, several pasted links, duplicates | FIXED | Repeated links were skipped without a word; now the page says so |
+| Direct download | PASS | Real YouTube video |
+| Live stream (`/api/stream`) | FIXED | Audio was named `.m4a` whatever it was; YouTube video failed with a misleading message. The name now follows the data, and the message says what to do. With yt-dlp 2026.12.12 the YouTube test video streams with picture and sound (240p) |
+| Subtitles SRT and VTT | PASS | Real YouTube captions, Khmer file name |
+| Embedded tags, chapters, cover | PASS | Read back from real MP3 and MP4 files |
+| Preview player | PASS | A real YouTube video played inside the app; sites without a player show an explanation |
+| Bad link, server unreachable, new link during analysis | PASS | Browser tests |
+
+### Transfers
+
+| Feature | Status | Evidence |
+| :--- | :--- | :--- |
+| Progress, pause, resume, retry, reorder, cancel | PASS | Browser and API tests, 30 MB real file |
+| Duplicate detection, ZIP export, clear finished | PASS | Browser and API tests |
+| Recovery after a server crash, automatic reconnect | PASS | Browser test that kills the server mid-download |
+| Downloads started in another window | FIXED | They did not appear until the page was reloaded |
+| Engine dies without a reason | FIXED | A raw FFmpeg log line was shown as the error |
+| Full disk, folder cannot be written | FIXED | Uploads are refused early with 507; the message names the folder problem |
+
+### Converter
+
+| Feature | Status | Evidence |
+| :--- | :--- | :--- |
+| Upload, all input and output formats, presets | FIXED | 14 of 43 checks failed before: OGG and Opus from mono sound, H.264 that players could not open, poor FLV quality, damaged non-English names |
+| Apply one format to all, convert the same file again | PASS | Browser tests |
+| Cancel midway | PASS | No FFmpeg process and no file left |
+| Damaged file, not a media file, busy server | PASS | Browser and API tests |
+| Connection lost during a conversion | PASS | Progress continued after 1.8 s |
+
+### Audio Studio
+
+| Feature | Status | Evidence |
+| :--- | :--- | :--- |
+| Clean-up, tone, speed, trim, fades | PASS | API checks and a browser test |
+| Every export format and quality | FIXED | OGG export failed for mono recordings |
+| Loop | PASS | Played 1.5–2.5 s and repeated 3 times inside those limits |
+| Compare with original | PASS | Browser test |
+| Personal preset | PASS | Saved, reused, and still there after a reload |
+| Starts only after a press | PASS | Tested with the strictest autoplay rule |
+
+### History, Settings, engine, notifications
+
+| Feature | Status | Evidence |
+| :--- | :--- | :--- |
+| History search, export, clear, 100+ entries | PASS | Browser test |
+| Deleted history entries | FIXED | They came back after a reload |
+| Settings are saved | PASS | Browser test |
+| Cookies per site: save, remove one, remove all | PASS | Tested with invented values. Values never appear in answers or in the log |
+| Engine status | PASS | |
+| Engine update: new version, already latest, no write access, no connection, busy | PASS | With a stand-in engine, so your real one was not replaced |
+| Engine update downloading a real release | FIXED | It failed at GitHub's limit of 60 version lookups an hour and blamed the connection. Pullio now finds the version on the release page instead. yt-dlp went from 2026.10.26 to 2026.12.12 in 13 s, and the file matches the official checksum |
+| Notifications | FIXED | Shown once when a download finishes in the background. Clicking one did nothing before; it now opens the right tab |
+
+### API and WebSocket
+
+| Feature | Status | Evidence |
+| :--- | :--- | :--- |
+| All 36 API routes | PASS | Each one was called, most with bad input too |
+| WebSocket: subscribe, disconnect, reconnect during a download and a conversion | PASS | |
+| WebSocket: oversized or damaged messages | FIXED | One of them stopped the server |
+
+### Installed app
+
+| Feature | Status | Evidence |
+| :--- | :--- | :--- |
+| Install prompt, install help on iPhone and computers | PASS | Chrome reports no install problems |
+| Offline start and offline page | PASS | Server stopped completely |
+| Share target and shortcuts | PASS | Browser test |
+| Update to a new version | FIXED | Old files stayed until a number was changed by hand. Now each build cleans up by itself, and a window with the old version keeps working |
+
+### Sites
+
+One or two short public links each, analyze + video + audio, without cookies. Repeated with yt-dlp 2026.12.12, with the same result for every site.
+
+| Site | Status | Note |
+| :--- | :--- | :--- |
+| YouTube, Facebook, TikTok, Pinterest, X | PASS | |
+| Instagram | PASS | A public reel worked without sign-in; other posts may need cookies |
+| SoundCloud | PASS | Audio only |
+| Bilibili | FIXED | Every download failed with HTTP 403 |
+| Douyin, XiaoHongShu, Vimeo, Reddit | BLOCKED | Need your cookies. Each error explains this |
+
+### Browsers and systems
+
+| Target | Status | Evidence |
+| :--- | :--- | :--- |
+| Chromium | PASS | 28 of 28 |
+| Firefox | PASS | 26 passed, 2 skipped (offline and notch cannot be simulated there) |
+| WebKit (close to Safari) | PASS | 25 passed, 3 skipped (also keyboard-only dialogs) |
+| iPhone 13 profile | PASS | 25 passed, 3 skipped |
+| Notch, home bar, landscape | FIXED | The header sat under the clock in the installed iPhone app |
+| Fields and the on-screen keyboard | FIXED | A focused field could end up behind the tab bar |
+| Real iPhone, real Android phone | NOT TESTED | No devices here |
+| Windows 11 server | PASS | Everything above |
+| Linux server | PASS | GitHub Actions on Ubuntu with Python 3.11: lint, build, unit tests, and the browser tests in Chromium and Firefox. Downloads from real sites were not run there |
+| macOS server | NOT TESTED yet | The same checks are set up for macOS. When this was written, they were still waiting for a machine at GitHub; the pull request shows the result |
+| Docker recipe in the README | NOT TESTED | Docker Desktop does not start on this PC. The old recipe used a system whose Python is too old for yt-dlp; corrected, but not run |
+
+### Layout and accessibility
+
+168 views: 21 screens and dialogs, at 320, 375, 768, 1024, 1440, and 1920 px, phone landscape, and 200% zoom.
+
+| Check | Result |
+| :--- | :--- |
+| Sideways overflow, cut-off text, collapsed rows | 0 |
+| Touch targets under 44 px | 0 |
+| Fields under 16 px (iPhones zoom in on those) | 0 |
+| Automatic WCAG 2.2 AA violations (axe, at 375 and 1440 px) | 0 |
+| Console errors | 0 |
+| Dialogs: focus stays inside, Escape closes, focus returns | PASS in Chromium and Firefox |
+
+Automatic checks find only part of all accessibility problems. No test was made with a screen reader.
+
+## 2. Performance
+
+Measured in turns, original and current on the same PC. Lower is better except for the scores.
+
+| Measure | Target | Before | After |
+| :--- | :--- | ---: | ---: |
+| Main script, compressed | under 130 KB | 141.6 KB, but sent uncompressed (454 KB) | 95.5 KB |
+| Everything the first page loads | | 548 KB | 126 KB |
+| Lighthouse mobile, performance | 90+ | 77 | 98 |
+| Lighthouse accessibility / SEO | | 95 / 92 | 100 / 100 |
+| Lighthouse best practices | | 79 | 82 (see note) |
+| Largest content visible (LCP) | under 2.5 s | 4.25 s | 2.13 s |
+| Slowest tap (INP), 4× slowed phone, 120 transfers + 100 history items | under 200 ms | 576 ms | 176 ms |
+| Layout shift (CLS) | under 0.1 | 0 | 0 |
+| Server start | | 733 ms | 440 ms |
+| Idle CPU over one minute | near 0% | 0% | 0.03% |
+| Idle memory, working set / private | | 75 / 96 MB | 66 / 55 MB |
+| Server memory peak, 2 downloads + 2 conversions | | 82.5 MB | 74 MB |
+| Same, including FFmpeg and yt-dlp | | about 930 MB | about 1,070 MB (see note) |
+| 1080p to WebM | | 15.5 s | 5.5 s |
+| Growth over repeated jobs | none | not measured the same way | 10.9 MB in use after 28 jobs, 11.3 MB after 112 |
+| Left after cancel, failure, shutdown | nothing | processes and about 30 MB of files per cancelled download | nothing |
+
+- **Best practices:** the remaining loss comes from Kaspersky on this PC, which adds its own script to every page over plain HTTP.
+- **Memory with FFmpeg:** WebM conversion now uses several processor threads. It needs about 110 MB more, for a third of the time.
+- **Engine start:** yt-dlp needs about 1.2 s to start on a quiet PC and up to 8 s on a busy one. This is part of every analysis and download.
+
+## 3. Security
+
+| Severity | Problem | Fix |
+| :--- | :--- | :--- |
+| High | One WebSocket message over 64 KB stopped the whole server | Handled per connection; at most 200 connections |
+| High | Packages with known holes (3 critical, 7 high) | Updated, or removed where unused |
+| Medium | On a network-exposed server, redirects and changing DNS answers could reach internal addresses | yt-dlp and FFmpeg go through a local proxy that checks each connection |
+| Medium | Some private IPv6 ranges were accepted | Refused |
+| Medium | No limit on analyses and thumbnails; processes kept running after the visitor left | Limits, shared results, and stop on disconnect |
+| Medium | Runs at the same time could damage the cookies file | Private copy per run, merged back safely |
+| Medium | Production allowed inline scripts, `eval`, and connections to any host | Strict policy in production; the loose one only in development |
+| Low | The server's own code (`/server.cjs` and its map) could be downloaded | Only `dist/client` is served |
+| Low | Errors showed command lines, server paths, and stack traces | Removed from all answers |
+| Low | `X-Powered-By`; web page instead of an error for unknown addresses | Removed; proper 404 answers |
+
+Also tested, with no problem found: command and argument injection, path traversal, uploads with double extensions, scripts in media titles, requests from other websites, WebSocket connections from other websites, DNS rebinding.
+
+Regression tests are in `tests/server-regressions.test.ts`, `tests/server-hardening.test.ts`, and `tests/e2e`.
+
+**Known leftover:** `scratch/test_douyin_cookie.txt` was deleted earlier but is still in the public git history. It holds one Douyin visitor cookie (`ttwid`), normally not a login.
+
+## 4. Leads from the request
+
+| Lead | Result |
+| :--- | :--- |
+| Loose content security policy | Confirmed, fixed |
+| No long-term caching, no compression | Confirmed, fixed. Files are compressed during the build, never while running |
+| Large main script | Confirmed, fixed. The animation library was replaced with CSS, dialogs load when opened |
+| Unused packages, Vite listed twice, old Gemini settings | Confirmed, removed |
+| Blocking file calls | Removed from progress and most request paths. About 50 short ones remain at start-up, on the cookies file, and when files are removed |
+| Missing limits on analyze, batch, thumbnail | Confirmed, fixed |
+| Service worker version by hand | Confirmed, fixed |
+| `npm run clean` on Windows | Confirmed, fixed |
+| No browser tests | Added. They run for every pull request on Windows, Linux, and macOS |
+
+## 5. Still open
+
+1. Douyin, XiaoHongShu, Vimeo, and Reddit with real cookies.
+2. The Docker recipe in the README, and downloads from real sites on Linux and macOS.
+3. A real iPhone and a real Android phone: installing, saving a file, sharing a link to Pullio.
+

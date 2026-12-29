@@ -85,6 +85,8 @@ export interface DownloadHistoryItem {
   fileSize: string;
   timestamp: number;
   downloadUrl: string;
+  /** File type that was saved, such as `mp4`. Items saved by older versions do not have it. */
+  container?: string;
 }
 
 export interface UserPreferences {

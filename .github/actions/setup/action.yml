@@ -1,0 +1,38 @@
+name: Set up Pullio
+description: Install the tools and packages, then build the app.
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 22
+        cache: npm
+
+    # yt-dlp is a Python program on Linux and macOS. This is the oldest version it supports.
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: '3.11'
+
+    # The package's own yt-dlp download asks GitHub's API, whose hourly limit is shared by everyone
+    # on the same test machine address. The release page has no such limit.
+    - name: Install packages
+      shell: bash
+      env:
+        YOUTUBE_DL_SKIP_DOWNLOAD: '1'
+      run: npm ci
+
+    - name: Install yt-dlp
+      shell: bash
+      run: |
+        file=yt-dlp
+        if [ "$RUNNER_OS" = Windows ]; then file=yt-dlp.exe; fi
+        mkdir -p node_modules/youtube-dl-exec/bin
+        cd node_modules/youtube-dl-exec/bin
+        curl --fail --silent --show-error --location --retry 5 --output "$file" "https://github.com/yt-dlp/yt-dlp/releases/latest/download/$file"
+        chmod +x "$file"
+        "./$file" --version
+
+    - name: Build
+      shell: bash
+      run: npm run build
