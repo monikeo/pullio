@@ -8,9 +8,13 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { check, closeWindow, data, disconnect, evaluate, exe, failures, files, finish, folder, folderSize, install, installerOf, launch, megabytes, openTab, page, picture, powershell, program, quit, registry, results, running, same, sleep, tree, until, version, windowState } from './app';
+import { chromium } from '@playwright/test';
+import { check, closeWindow, copy, data, disconnect, evaluate, exe, failures, files, finish, folder, folderSize, install, installerOf, launch, megabytes, offerPage, offerState, openTab, page, picture, powershell, program, quit, registry, results, running, same, sleep, tree, until, version, windowState } from './app';
 
 const SONG = 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3';
+const SECOND_SONG = 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-2.mp3';
+/** Only offered. Nothing is asked from these sites. */
+const VIDEO = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'; const NEWER = 'https://vimeo.com/76979871';
 /** As when a link is clicked in a browser. */
 const openLink = (link: string) => execFileSync('cmd.exe', ['/c', 'start', '', link], { timeout: 20_000 });
 
@@ -98,6 +102,46 @@ await check('A pullio:// link opens in the running window, which only looks it u
   openLink('pullio://open?url=file%3A%2F%2F%2FC%3A%2FWindows%2Fwin.ini'); await sleep(1500); same(await field.inputValue(), SONG, 'the field after a file link');
 });
 
+await check('Smart copy offers a copied link next to the clock, and leaves everything else alone', async () => {
+  let win = await page(); await openTab(win, 'Settings'); same(await win.getByLabel('Smart copy').isChecked(), false, 'Smart copy at first');
+  closeWindow(); copy(VIDEO); await sleep(2000); same(offerState(), 'none', 'the small window while Smart copy is off');
+  launch(); await until('the window', () => windowState() === 'visible'); win = await page(); const box = win.getByLabel('Smart copy'); await box.check(); await until('the setting', () => box.isEnabled());
+  copy(VIDEO); await sleep(2000); same(offerState(), 'none', 'the small window for a link copied in Pullio itself');
+  closeWindow(); for (const [text, isPrivate] of [['correct horse battery staple', false], ['https://www.youtube.com/@channel', false], [VIDEO, true]] as const) { copy(text, isPrivate); await sleep(1500); same(offerState(), 'none', `the small window for ${isPrivate ? 'a private copy' : text}`); }
+
+  const start = Date.now(); copy(VIDEO); const state = await until('the small window', () => { const now = offerState(); return now !== 'none' && now; }); const seconds = ((Date.now() - start) / 1000).toFixed(1); picture('offer');
+  const [right, bottom] = state.split(' ').map(Number); if (right < 0 || right > 40 || bottom < 0 || bottom > 40 || !state.includes('on top')) throw new Error(`the small window is at ${state}`);
+  if (state.includes('in front')) throw new Error('the small window took the keyboard');
+  await (await offerPage('YouTube video')).screenshot({ path: path.join(results, 'offer-page.png') });
+  copy(NEWER); await offerPage('Vimeo video'); await disconnect(); await until('the end of the small window', () => offerState() === 'none', 30_000);
+  same(windowState(), 'hidden', 'the window'); return `after ${seconds} s, ${right} and ${bottom} pixels from the corner`;
+});
+
+await check('The browser button offers the open page in Edge and Chrome', async () => {
+  const code = /href="javascript:([^"]+)"/.exec(fs.readFileSync(path.join(program, 'core', 'bookmark.html'), 'utf8'))![1]; const versions: string[] = [];
+  for (const [channel, policies, id] of [['msedge', 'Microsoft\\Edge', 'aaaaaaaaaaa'], ['chrome', 'Google\\Chrome', 'bbbbbbbbbbb']]) {
+    // The question "Open Pullio?" belongs to the browser. A test cannot click it, so this computer always says yes.
+    execFileSync('reg.exe', ['add', `HKLM\\Software\\Policies\\${policies}`, '/v', 'AutoLaunchProtocolsFromOrigins', '/t', 'REG_SZ', '/d', JSON.stringify([{ allowed_origins: ['*'], protocol: 'pullio' }]), '/f'], { stdio: 'ignore' });
+    const other = await chromium.launch({ channel, headless: false }); versions.push(`${channel} ${other.version()}`);
+    try {
+      const tab = await other.newPage(); const link = `https://www.youtube.com/watch?v=${id}`;
+      // A stand-in page at that address, with strict rules like the real one.
+      await tab.route('**/*', (route) => route.fulfill({ contentType: 'text/html', headers: { 'Content-Security-Policy': "script-src 'nonce-x'; require-trusted-types-for 'script'" }, body: '<title>Video</title>' }));
+      await tab.goto(link); await tab.evaluate(code); const offer = await offerPage(id); same(tab.url(), link, 'the page in the browser'); picture(`offer-${channel}`);
+      await offer.getByRole('button', { name: 'Close' }).click(); await until('the closed small window', () => offerState() === 'none');
+    } finally { await other.close(); }
+  }
+  return versions.join(', ');
+});
+
+await check('A download from the small window goes on when that closes at once', async () => {
+  const before = files().length; openLink(`pullio://offer?url=${encodeURIComponent(SECOND_SONG)}`); const offer = await offerPage('Page on soundhelix.com');
+  same(files().length, before, 'files before a click');
+  await offer.getByRole('button', { name: 'Audio' }).click(); await offer.keyboard.press('Escape').catch(() => {}); await until('the closed small window', () => offerState() === 'none');
+  await until('the file', () => files().length === before + 1, 90_000); launch(); await until('the window', () => windowState() === 'visible');
+  const win = await page(); await openTab(win, 'Transfers'); await win.getByText('SoundHelix-Song-2').first().waitFor({ timeout: 10_000 }); return files().find((name) => name.includes('Song-2'));
+});
+
 await check('Closing the window keeps Pullio and its page, and opening is instant', async () => {
   await (await page()).evaluate(() => { (window as any).stayed = true; }); const core = tree().find((row) => row.Name === 'pullio-core.exe')!.ProcessId;
   closeWindow(); await until('the hidden window', () => windowState() === 'hidden'); await sleep(1500); picture('closed');
@@ -124,6 +168,18 @@ await check('Cookies are encrypted, and everything is still there after a restar
   same(await win.evaluate(async () => (await (await fetch('/api/cookies')).json()).configured), true, 'the cookie'); await win.evaluate(() => fetch('/api/cookies', { method: 'DELETE' }));
   await win.getByLabel('Embed Tags, Chapters & Cover Art').waitFor({ timeout: 10_000 }); same(await win.getByLabel('Embed Tags, Chapters & Cover Art').isChecked(), false, 'the setting');
   await openTab(win, 'History'); await win.getByText('SoundHelix-Song-1').first().waitFor({ timeout: 10_000 }); return `second start ${seconds} s`;
+});
+
+await check('The browser button starts Pullio, which then shows only the small window', async () => {
+  await quit(); const start = Date.now(); openLink(`pullio://offer?url=${encodeURIComponent(SONG)}`); const offer = await offerPage('Page on soundhelix.com', 45_000); const seconds = ((Date.now() - start) / 1000).toFixed(1);
+  same(windowState(), 'none', 'the window'); await offer.getByRole('button', { name: 'Open in Pullio' }).click();
+  const win = await page(); const field = win.getByRole('textbox', { name: 'Video, audio or playlist link' }); await until('the link', async () => await field.inputValue() === SONG); same(offerState(), 'none', 'the small window');
+  await openTab(win, 'Settings'); same(await win.getByLabel('Smart copy').isChecked(), true, 'Smart copy after a restart'); return `${seconds} s`;
+});
+
+await check('The steps for the browser button open in the browser', async () => {
+  const win = await page(); await openTab(win, 'Settings'); await win.getByRole('button', { name: 'Set it up' }).click(); const shown = `Get-Process | Where-Object { $_.MainWindowTitle -like '*Pullio button*' }`;
+  const name = await until('the page in a browser', () => powershell(`(${shown}).Name`), 45_000); picture('bookmark'); powershell(`${shown} | ForEach-Object { $_.CloseMainWindow() }`); return name;
 });
 
 await check('A stopped server is started again, and the window follows', async () => {
