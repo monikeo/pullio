@@ -125,7 +125,7 @@ npm run lint
 npm test
 ```
 
-`npm test` runs the audio studio suite and the server suites (URL/SSRF validation, cross-site and DNS-rebinding guards, cookie merging, subtitle selection, quality preferences, process clean-up, conversion settings, error messages, and an end-to-end API check on temporary storage). Use `npm run test:audio` or `npm run test:server` to run one suite.
+`npm test` runs the audio studio suite and the server suites (URL/SSRF validation, cross-site and DNS-rebinding guards, cookie merging, link recognition, subtitle selection, quality preferences, process clean-up, conversion settings, error messages, and an end-to-end API check on temporary storage). Use `npm run test:audio` or `npm run test:server` to run one suite.
 
 The browser tests use the real app with sample media and never contact a media site. They need a build and a Playwright browser:
 
@@ -151,7 +151,9 @@ The same Pullio in its own window, for 64-bit Windows 10 (version 1803 or later)
 
 - **Files**: Finished downloads and conversions are saved to `Downloads\Pullio`. Choose another folder in **Settings → Windows app**. **Show in folder** opens the file's place.
 - **Runs in the background**: Closing the window keeps downloads going; Pullio stays next to the clock. Turn this off, or start Pullio with Windows, in the same settings.
-- **Links**: `pullio://open?url=<encoded link>` opens a link in Pullio. It only looks the link up; a download still needs a click.
+- **Smart copy**: Turn it on in **Settings → Windows app**. Then copy the link of a video, post, or track in any browser, and a small window next to the clock offers **Video**, **Audio**, or **Open in Pullio**. It goes away by itself. This works for the [supported platforms](#supported-platforms-matrix), while Pullio is running.
+- **Browser button**: **Set it up** in the same settings shows how to add Pullio to your bookmarks bar. One click there sends the page you are on to the same small window. It works on any website and also starts Pullio. The browser asks for permission the first time.
+- **Links**: Other programs can use `pullio://open?url=<encoded link>` to open a link in Pullio, or `pullio://offer?url=<encoded link>` for the small window. Neither downloads anything without a click.
 - **Fast conversions** are the default in the app. The web version keeps **Smaller file**.
 - **Your data** is in `%LOCALAPPDATA%\io.github.monikeo.pullio`. Uninstalling keeps downloaded files.
 
@@ -285,6 +287,8 @@ Enqueues a specific format for download.
 }
 ```
 
+Normally, nothing is queued when the client disconnects before the answer. With `"background": true`, the download is queued anyway.
+
 #### `GET /api/stream`
 Direct in-browser streaming pipe. Streams media straight to client stdout without storing temporary files on disk. Works when the site has one file with picture and sound; YouTube offers that only in low quality and not for every video. When there is none, the answer explains that the link has to be downloaded instead. `type=audio` works for both. The file name and type follow the data that arrives.
 
@@ -393,7 +397,7 @@ Pullio has no user accounts. It is designed to run on your own machine (the defa
 - **SSRF protection**: Media, short-link, subtitle, stream, and thumbnail URLs must be HTTP(S) and must not resolve to loopback, private, carrier-grade NAT, link-local/metadata, multicast, or reserved addresses. Short links are followed one hop at a time with each hop checked. The thumbnail proxy validates the address at connect time. When Pullio is reachable from the network (`HOST` other than loopback), yt-dlp and FFmpeg also go through a small local proxy that checks every connection, including redirects, when it is opened. This is skipped when an `HTTP_PROXY`, `HTTPS_PROXY`, or `ALL_PROXY` variable sends their traffic through your own proxy.
 - **Content security policy**: Production pages run only Pullio's own scripts and connect only to Pullio. Images may come from any site, and only the YouTube, Bilibili, and Vimeo players can be embedded.
 - **No path disclosure**: Download and conversion responses never include server file paths, and conversion progress is only sent to clients that subscribed to that job.
-- **Windows app**: The server uses a random port and answers only the app's own window, which gets a new secret at every start. The page has no direct access to Windows: it can only ask the server for a few fixed things, such as opening the folder dialog. Saved cookies are encrypted with a key that Windows protects for your account. Updates need a valid signature (see [Updates](#updates)).
+- **Windows app**: The server uses a random port and answers only the app's own window, which gets a new secret at every start. The page has no direct access to Windows: it can only ask the server for a few fixed things, such as opening the folder dialog. Saved cookies are encrypted with a key that Windows protects for your account. Updates need a valid signature (see [Updates](#updates)). Smart copy is off until you turn it on. It then looks only at short copied text with a web address in it, skips what password managers mark as private, saves none of it, and contacts no website until you click.
 
 ---
 
