@@ -62,7 +62,7 @@ test('settings live in the Windows app card and survive a new address', async ({
   await expect(win.getByRole('heading', { name: /Progressive Web App/ })).toHaveCount(0); await expect(win.getByRole('button', { name: 'Install PWA' })).toHaveCount(0);
   const card = win.getByRole('region', { name: 'Windows app' }); await expect(card).toContainText(path.join('Downloads', 'Pullio'));
   const chosen = path.join(shell.data, '..', 'Chosen folder'); fs.mkdirSync(chosen); shell.nextFolder = chosen;
-  await card.getByRole('button', { name: 'Change folder' }).click(); await expect(card).toContainText(chosen); await expect(card.getByRole('status')).toContainText('New files go to this folder');
+  await card.getByRole('button', { name: 'Change folder' }).click(); await expect(card).toContainText(chosen); await expect(card.getByRole('status').filter({ hasText: 'New files go to this folder' })).toBeVisible();
   await card.getByLabel('Start with Windows').check(); await expect.poll(() => shell.autostart).toBe(true);
   await card.getByLabel('Keep running when the window is closed').uncheck();
   shell.refuseAutostart = true; await card.getByText('Start with Windows').click(); await expect(card.getByRole('alert')).toContainText('Windows did not change'); await expect(card.getByLabel('Start with Windows')).toBeChecked();

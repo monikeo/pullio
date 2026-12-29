@@ -36,7 +36,8 @@ function UpdateRow({ first }: { first: UpdateStatus }) {
     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
       <div className="min-w-0">
         <h4 className="text-xs font-bold text-white">Version {update.version}</h4>
-        <p role={update.phase === 'failed' ? 'alert' : 'status'} className={`text-xs mt-1 ${update.phase === 'failed' ? 'text-red-300' : 'text-neutral-300'}`}>{text}</p>
+        {/* The percentage changes too often to be read out. */}
+        <p role={update.phase === 'failed' ? 'alert' : update.phase === 'downloading' ? undefined : 'status'} className={`text-xs mt-1 ${update.phase === 'failed' ? 'text-red-300' : 'text-neutral-300'}`}>{text}</p>
         {error && <p role="alert" className="text-xs mt-1 text-red-300">{error}</p>}
       </div>
       {update.phase !== 'off' && <button type="button" disabled={isBusy} onClick={() => void act(update.phase === 'ready' ? 'install' : 'check')}
