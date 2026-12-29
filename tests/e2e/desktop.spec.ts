@@ -131,6 +131,8 @@ test('the page with the browser button explains itself on every size', async ({ 
   const button = page.getByRole('link', { name: 'Download with Pullio' }); await button.click(); await expect(page.getByRole('status')).toContainText('drag it up'); expect(page.url()).toContain('bookmark.html');
   await page.getByText('Dragging does not work?').click(); await expect(page.getByText(/^javascript:void/)).toHaveText((await button.getAttribute('href'))!);
   await page.getByRole('button', { name: 'Copy the text' }).click(); await expect(page.getByRole('button', { name: /Copied|Selected/ })).toBeVisible();
+  await page.evaluate(() => { Object.defineProperty(navigator, 'clipboard', { value: undefined }); document.getElementById('copy')!.click(); }); await expect(page.getByRole('button', { name: 'Selected. Press Ctrl+C' })).toBeVisible();
+  expect(await page.evaluate(() => String(getSelection()))).toBe(await button.getAttribute('href'));
   for (const width of [320, 768, 1440]) { await page.setViewportSize({ width, height: 700 }); expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0); }
 });
 

@@ -49,7 +49,7 @@
       const button = document.getElementById('button'), hint = document.getElementById('hint'), copy = document.getElementById('copy');
       const address = document.getElementById('address'); address.textContent = button.getAttribute('href');
       button.addEventListener('click', (event) => { event.preventDefault(); hint.textContent = 'Hold the button with the mouse and drag it up to the bookmarks bar.'; });
-      copy.addEventListener('click', () => navigator.clipboard.writeText(address.textContent).then(() => { copy.textContent = 'Copied'; }, () => {
+      copy.addEventListener('click', () => Promise.resolve().then(() => navigator.clipboard.writeText(address.textContent)).then(() => { copy.textContent = 'Copied'; }, () => {
         // Some browsers refuse the clipboard on a local page. Then the text is selected instead.
         getSelection().selectAllChildren(address); copy.textContent = 'Selected. Press Ctrl+C';
       }));
