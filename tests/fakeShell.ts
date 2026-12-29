@@ -10,6 +10,8 @@ export class FakeShell {
   ready: any = null;
   messages: any[] = []; activities: string[] = []; noise: string[] = [];
   autostart = false; refuseAutostart = false; nextFolder: string | null = null;
+  /** Without a key, the server never asks GitHub for updates during a test. */
+  updates: object = { keys: [], base: 'http://127.0.0.1:1' };
   readonly data: string;
   private readonly key = crypto.randomBytes(32).toString('hex');
   private child: ChildProcess | null = null;
@@ -18,7 +20,7 @@ export class FakeShell {
 
   get url() { return `http://127.0.0.1:${this.port}`; }
 
-  async start(command: string[] = ['--import', 'tsx', 'server.ts'], cwd = process.cwd(), program = process.execPath) {
+  async start(command: string[] = ['--import', 'tsx', '--import', `data:text/javascript,globalThis.PULLIO_TEST_UPDATES=${encodeURIComponent(JSON.stringify(this.updates))}`, 'server.ts'], cwd = process.cwd(), program = process.execPath) {
     this.secret = crypto.randomBytes(32).toString('hex'); this.cookie = ''; this.ready = null;
     fs.mkdirSync(this.data, { recursive: true });
     const child = this.child = spawn(program, command, {

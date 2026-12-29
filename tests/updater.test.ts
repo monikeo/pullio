@@ -7,6 +7,7 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { Updater, installerName, isNewer, readRelease, signRelease, type Release } from '../src/lib/updater.server';
+import updateKeys from '../src/lib/updateKeys.json';
 import { FakeShell } from './fakeShell';
 
 const pair = () => { const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519'); return { privateKey, key: publicKey.export({ format: 'der', type: 'spki' }).toString('base64') }; };
@@ -43,6 +44,12 @@ const until = async <T>(check: () => T | Promise<T>, what: string, timeoutMs = 2
 test('only a higher version counts as new', () => {
   for (const [next, current] of [['1.2.1', '1.2.0'], ['1.10.0', '1.9.9'], ['2.0.0', '1.99.99']]) assert.equal(isNewer(next, current), true, next);
   for (const [next, current] of [['1.2.0', '1.2.0'], ['1.1.9', '1.2.0'], ['1.9.0', '1.10.0'], ['2.0.0-beta', '1.0.0'], ['../../2.0.0', '1.0.0'], ['', '1.0.0']]) assert.equal(isNewer(next, current), false, next);
+});
+
+test('the app has a usable key built in, and never a private one', () => {
+  assert.ok(updateKeys.length >= 1);
+  for (const key of updateKeys) assert.equal(crypto.createPublicKey({ key: Buffer.from(key, 'base64'), format: 'der', type: 'spki' }).asymmetricKeyType, 'ed25519');
+  assert.throws(() => readRelease(signRelease(release(), ours.privateKey), updateKeys), /not signed by Pullio/);
 });
 
 test('update information counts only with a signature from a known key', () => {
@@ -114,8 +121,8 @@ test('the app gets an update only after its checks, and again right before it in
   const site = await releases(t); site.list = signRelease(release({ version: '99.0.0' }), ours.privateKey);
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'pullio-update-app-')); const shell = new FakeShell(directory);
   t.after(async () => { await shell.dispose(); fs.rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); });
-  const source = { keys: [ours.key], base: site.base, firstMs: 3_600_000, quietMs: 100 };
-  const start = async () => { shell.messages.length = 0; await shell.start(['--import', 'tsx', '--import', `data:text/javascript,globalThis.PULLIO_TEST_UPDATES=${encodeURIComponent(JSON.stringify(source))}`, 'server.ts']); await shell.open(); };
+  shell.updates = { keys: [ours.key], base: site.base, firstMs: 3_600_000, quietMs: 100 };
+  const start = async () => { shell.messages.length = 0; await shell.start(); await shell.open(); };
   const updates = () => shell.messages.filter((message) => message.type.startsWith('update'));
   const post = (address: string, body: object = {}) => shell.request(`/api/desktop${address}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const status = async () => (await shell.request('/api/desktop/update')).json();

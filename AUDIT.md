@@ -260,7 +260,7 @@ Branch `feat/desktop-app`. GitHub Actions builds the installer, installs it on a
 
 - The server uses a random port and answers only the app's own window. The page cannot call Windows; four such calls were refused in the installed app.
 - Cookies are encrypted with a key that Windows protects for the account.
-- Updates need an Ed25519 signature over version, size, and SHA-256. They are checked after the download and again right before installing. The build in this branch has no key yet, so it does not look for updates.
+- Updates need an Ed25519 signature over version, size, and SHA-256. They are checked after the download and again right before installing. The matching private key is not in the repository or on GitHub.
 - The build stops unless Node, FFmpeg, and yt-dlp are proven originals.
 - Known problems in packages: 0 in npm. For the 456 Rust packages, only three "no longer maintained" notes, all in a Linux-only part.
 - Not covered: the installer has no publisher certificate, so Windows warns when it is started. Other programs running under the same Windows account can read what the app can read.
@@ -272,5 +272,5 @@ Branch `feat/desktop-app`. GitHub Actions builds the installer, installs it on a
 3. A real iPhone and a real Android phone: installing, saving a file, sharing a link to Pullio.
 4. Fast conversions on NVIDIA and AMD graphics chips.
 5. The Windows app on real Windows 10 and 11 PCs, installed without administrator rights.
-6. For a public release of the Windows app: a signing key for updates, a publisher certificate for the installer, and the first GitHub release.
+6. For a public release of the Windows app: a publisher certificate for the installer, and the first GitHub release.
 

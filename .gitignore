@@ -14,3 +14,6 @@ converted/
 pullio-data/
 test-results/
 playwright-report/
+
+# Signing keys never belong in the repository
+*.pem

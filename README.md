@@ -159,7 +159,7 @@ The same Pullio in its own window, for 64-bit Windows 10 (version 1803 or later)
 
 Pullio looks for a new release on GitHub once a day, or when you choose **Check for updates**. It downloads the installer and installs it when you quit, or while no window is open and nothing is running. **Restart and update** installs it at once. Turn off **Update automatically** to decide each time. The only thing sent is a normal request to GitHub with Pullio's version number.
 
-An update must carry a signature from a key that is built into the installed app (`src/lib/updateKeys.json`). The signature covers the version, size, and SHA-256 checksum, and the file is checked again right before it runs. Older versions, changed files, and files signed by anyone else are refused, even if they are on the official release page. While the key list is empty, the app does not look for updates.
+An update must carry a signature from a key that is built into the installed app (`src/lib/updateKeys.json`). The signature covers the version, size, and SHA-256 checksum, and the file is checked again right before it runs. Older versions, changed files, and files signed by anyone else are refused, even if they are on the official release page.
 
 ### Build and release
 
