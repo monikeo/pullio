@@ -80,8 +80,9 @@ export class Updater {
 
   /** Look once a day, or again after an hour without a connection, as long as `wanted` says so. */
   schedule(wanted: () => boolean, firstMs = 60_000) {
-    // The installer that brought this version is not needed any more.
+    // The installer that brought this version is not needed any more, and its attempts were not in vain.
     void this.tidy((version) => isNewer(version, this.options.version));
+    try { if (!isNewer(JSON.parse(fs.readFileSync(this.triesFile, 'utf8')).version, this.options.version)) fs.rmSync(this.triesFile); } catch {}
     if (this.state.phase === 'off') return;
     const next = (delay: number) => {
       this.timer = setTimeout(async () => {

@@ -71,8 +71,9 @@ test('a new version is downloaded, checked, kept for later and tidied up afterwa
   const later = make(); await later.check(); assert.equal(later.status().phase, 'ready'); assert.equal(downloads(), 1, 'the file is not downloaded again');
   assert.equal(later.mayInstallAlone(), true); later.countTry(); assert.equal(later.mayInstallAlone(), true); later.countTry(); assert.equal(later.mayInstallAlone(), false, 'an update that fails is not tried forever');
 
-  const { it: updated } = { it: new Updater({ version: '1.3.0', keys: [], directory, base: site.base, onReady: () => {} }) };
-  updated.schedule(() => true); await until(() => !fs.existsSync(path.join(directory, installerName('1.3.0'))), 'the used installer is deleted'); updated.stop();
+  const again = make(); again.schedule(() => false); await again.check(); assert.equal(again.mayInstallAlone(), false, 'also after a restart'); again.stop();
+  const updated = new Updater({ version: '1.3.0', keys: [], directory, base: site.base, onReady: () => {} });
+  updated.schedule(() => true); await until(() => !fs.readdirSync(directory).length, 'the used installer and the count of attempts are deleted'); updated.stop();
 });
 
 test('an installer that was changed anywhere is never used', async (t) => {
