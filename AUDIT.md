@@ -243,7 +243,8 @@ Branch `feat/desktop-app`. GitHub Actions builds the installer, installs it on a
 | Unsigned, foreign, changed, and older updates are refused | PASS |
 | **Restart and update**, and updating when quitting | PASS |
 | Updating without an open window | PASS |
-| Real Windows 10 and 11 PCs, notifications, tray menu | NOT TESTED |
+| Real Windows 11 PC: install, download, tray icon and its menu, notification, Fast conversion | Works, as reported by the project's owner on 2026-12-29 |
+| Real Windows 10 PC | NOT TESTED |
 
 | Measurement | Result |
 | :--- | ---: |
@@ -271,6 +272,6 @@ Branch `feat/desktop-app`. GitHub Actions builds the installer, installs it on a
 2. The Docker recipe in the README, and downloads from real sites on Linux and macOS.
 3. A real iPhone and a real Android phone: installing, saving a file, sharing a link to Pullio.
 4. Fast conversions on NVIDIA and AMD graphics chips.
-5. The Windows app on real Windows 10 and 11 PCs, installed without administrator rights.
+5. The Windows app on a real Windows 10 PC.
 6. For a public release of the Windows app: a publisher certificate for the installer, and the first GitHub release.
 
