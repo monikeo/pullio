@@ -8,7 +8,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { check, data, disconnect, evaluate, exe, failures, files, finish, folder, folderSize, install, installerOf, launch, megabytes, openTab, page, picture, powershell, program, quit, registry, results, running, same, sleep, tree, until, version } from './app';
+import { check, closeWindow, data, disconnect, evaluate, exe, failures, files, finish, folder, folderSize, install, installerOf, launch, megabytes, openTab, page, picture, powershell, program, quit, registry, results, running, same, sleep, tree, until, version, windowState } from './app';
 
 const SONG = 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3';
 /** As when a link is clicked in a browser. */
@@ -83,8 +83,11 @@ await check('The folder dialog changes the folder', async () => {
   const win = await page(); await openTab(win, 'Settings'); const chosen = path.join(results, 'Chosen ទឹក'); fs.mkdirSync(chosen, { recursive: true });
   const card = win.getByRole('region', { name: 'Windows app' }); await card.getByRole('button', { name: 'Change folder' }).click(); await sleep(3000); picture('dialog');
   // SendKeys cannot type Khmer, so the path is pasted.
-  powershell(`Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.Clipboard]::SetText([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(chosen).toString('base64')}'))); [Windows.Forms.SendKeys]::SendWait('^v'); Start-Sleep -Milliseconds 500; [Windows.Forms.SendKeys]::SendWait('{ENTER}')`);
-  await card.getByText('New files go to this folder').waitFor({ timeout: 10_000 }); if (!(await card.textContent())!.includes(chosen)) throw new Error('another folder is shown');
+  powershell(`Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.Clipboard]::SetText('${chosen}'); [Windows.Forms.SendKeys]::SendWait('^v')`); await sleep(1000); picture('dialog-path');
+  const done = card.getByText('New files go to this folder');
+  // The first Enter can go to the list of suggestions.
+  for (let press = 0; press < 3 && !await done.isVisible(); press++) { powershell(`Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.SendKeys]::SendWait('{ENTER}')`); await sleep(1500); picture(`dialog-enter-${press + 1}`); }
+  await done.waitFor({ timeout: 5000 }); if (!(await card.textContent())!.includes(chosen)) throw new Error('another folder is shown');
 });
 
 await check('A pullio:// link opens in the running window, which only looks it up', async () => {
@@ -97,16 +100,16 @@ await check('A pullio:// link opens in the running window, which only looks it u
 
 await check('Closing the window keeps Pullio and its page, and opening is instant', async () => {
   await (await page()).evaluate(() => { (window as any).stayed = true; }); const core = tree().find((row) => row.Name === 'pullio-core.exe')!.ProcessId;
-  same(powershell('(Get-Process Pullio).CloseMainWindow()'), 'True', 'close'); await until('the hidden window', () => powershell('(Get-Process Pullio).MainWindowHandle') === '0'); await sleep(1500); picture('closed');
+  closeWindow(); await until('the hidden window', () => windowState() === 'hidden'); await sleep(1500); picture('closed');
   same(tree().find((row) => row.Name === 'pullio-core.exe')?.ProcessId, core, 'the server');
-  const start = Date.now(); launch(); await until('the window again', () => powershell('(Get-Process Pullio).MainWindowHandle') !== '0'); const seconds = ((Date.now() - start) / 1000).toFixed(1);
+  const start = Date.now(); launch(); await until('the window again', () => windowState() === 'visible'); const seconds = ((Date.now() - start) / 1000).toFixed(1);
   same(await (await page()).evaluate(() => (window as any).stayed), true, 'the same page'); return `${seconds} s, including the test's own delay`;
 });
 
 await check('Uses little when idle', async () => {
   const measure = async () => { await sleep(4000); const first = tree(); await sleep(20_000); const last = tree(); const cpu = last.reduce((sum, row) => sum + row.Cpu, 0) - first.reduce((sum, row) => sum + row.Cpu, 0); return { memory: megabytes(last), cpu: cpu / 20_000 * 100, parts: last }; };
   const win = await page(); await openTab(win, 'Downloader'); await disconnect(); const open = await measure();
-  powershell('(Get-Process Pullio).CloseMainWindow()'); const closed = await measure(); launch(); await sleep(1000);
+  closeWindow(); const closed = await measure(); same(windowState(), 'hidden', 'the window'); launch(); await sleep(1000);
   const part = (name: string) => megabytes(open.parts.filter((row) => row.Name.toLowerCase() === name));
   const note = `window open: ${open.memory} MB (window ${part('pullio.exe')}, server ${part('pullio-core.exe')}, yt-dlp ${part('yt-dlp.exe')}, page ${part('msedgewebview2.exe')}), ${open.cpu.toFixed(2)}% of one processor core; closed: ${closed.memory} MB, ${closed.cpu.toFixed(2)}%`;
   if (open.cpu > 5 || closed.cpu > 5) throw new Error(note); return note;
@@ -130,7 +133,7 @@ await check('A stopped server is started again, and the window follows', async (
 
 await check('Nothing is left when Pullio is killed during a conversion', async () => {
   const win = await page(); const long = path.join(results, 'long.mp4');
-  execFileSync(path.join(program, 'core', 'bin', 'ffmpeg.exe'), ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:rate=30:duration=40', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', long]);
+  execFileSync(path.join(program, 'core', 'bin', 'ffmpeg.exe'), ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=1920x1080:rate=30:duration=60', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', long]);
   await openTab(win, 'Converter'); await win.locator('input[type="file"]').first().setInputFiles(long); await win.getByRole('button', { name: 'Customize format and quality for long.mp4' }).click();
   await win.getByRole('button', { name: 'Video Formats' }).click(); await win.getByRole('button', { name: /^WEBM/ }).click(); await win.getByRole('button', { name: 'Convert long.mp4' }).click();
   await until('FFmpeg', () => running('ffmpeg') !== '0', 30_000); await disconnect(); powershell('Stop-Process -Name Pullio -Force'); await until('the end of all parts', () => running('Pullio', 'pullio-core', 'ffmpeg', 'yt-dlp') === '0', 10_000);
@@ -138,7 +141,7 @@ await check('Nothing is left when Pullio is killed during a conversion', async (
 
 await check('Installing over a running Pullio closes it first and keeps everything', async () => {
   launch(); await page(); await disconnect(); install(); same(running('Pullio', 'pullio-core'), '0', 'running parts');
-  launch('--hidden'); await until('the server', () => running('pullio-core') === '1'); await sleep(3000); same(powershell('(Get-Process Pullio).MainWindowHandle'), '0', 'a hidden start shows no window');
+  launch('--hidden'); await until('the server', () => running('pullio-core') === '1'); await sleep(3000); same(windowState(), 'none', 'the window after a hidden start');
   launch(); const win = await page(); await openTab(win, 'History'); await win.getByText('SoundHelix-Song-1').first().waitFor({ timeout: 10_000 });
 });
 

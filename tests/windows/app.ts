@@ -25,7 +25,7 @@ export async function until<T>(what: string, check: () => T | Promise<T>, timeou
   throw new Error(`${what} did not happen within ${timeoutMs / 1000} s${last ? ` (${last})` : ''}`);
 }
 export const same = (actual: unknown, expected: unknown, what: string) => { if (actual !== expected) throw new Error(`${what}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`); };
-export const powershell = (script: string) => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', timeout: 60_000 }).trim();
+export const powershell = (script: string) => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(`$ProgressPreference='SilentlyContinue'; ${script}`, 'utf16le').toString('base64')], { encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
 export const registry = (key: string, name = '') => { try { return execFileSync('reg.exe', ['query', key, ...(name ? ['/v', name] : ['/ve'])], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return ''; } };
 export const files = () => fs.existsSync(folder) ? fs.readdirSync(folder) : [];
 
@@ -40,6 +40,29 @@ export function tree(): Row[] {
 }
 export const running = (...names: string[]) => powershell(`(Get-Process ${names.join(',')} -ErrorAction SilentlyContinue | Measure-Object).Count`);
 export const megabytes = (rows: Row[]) => Math.round(rows.reduce((sum, row) => sum + (row.Memory || 0), 0) / 1024 / 1024);
+/** Windows also lists invisible helper windows of the app, so the real one is found by its title. */
+const FIND_WINDOW = `Add-Type -TypeDefinition 'using System; using System.Text; using System.Runtime.InteropServices; public static class PullioWindow {
+  delegate bool Each(IntPtr window, IntPtr extra);
+  [DllImport("user32.dll")] static extern bool EnumWindows(Each each, IntPtr extra);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint id);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int length);
+  [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, IntPtr first, IntPtr second);
+  public static string Find(int id, bool close) {
+    string found = "none";
+    EnumWindows((window, extra) => {
+      uint owner; GetWindowThreadProcessId(window, out owner); var text = new StringBuilder(99); GetWindowText(window, text, 99);
+      if (owner != id || text.ToString() != "Pullio") return true;
+      found = IsWindowVisible(window) ? "visible" : "hidden"; if (close) PostMessage(window, 16, IntPtr.Zero, IntPtr.Zero);
+      return found != "visible";
+    }, IntPtr.Zero);
+    return found;
+  }
+}'; `;
+export const windowState = () => powershell(`${FIND_WINDOW}[PullioWindow]::Find((Get-Process Pullio).Id, $false)`) as 'visible' | 'hidden' | 'none';
+/** Like a click on the X. */
+export const closeWindow = () => same(powershell(`${FIND_WINDOW}[PullioWindow]::Find((Get-Process Pullio).Id, $true)`), 'visible', 'the window to close');
+
 export function picture(name: string) {
   powershell(`Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b=[Windows.Forms.Screen]::PrimaryScreen.Bounds; $i=New-Object Drawing.Bitmap $b.Width,$b.Height; [Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location,[Drawing.Point]::Empty,$b.Size); $i.Save('${path.join(results, `${name}.png`)}')`);
 }
@@ -83,7 +106,8 @@ export async function check(name: string, work: () => Promise<string | void>) {
   const start = Date.now();
   try { const note = await work(); report.push(`| PASS | ${name} | ${note || ''} |`); console.log(`PASS ${name} (${((Date.now() - start) / 1000).toFixed(1)} s) ${note || ''}`); } catch (error) {
     failed++; const text = String(error instanceof Error ? error.message : error).replace(/\s+/g, ' ').slice(0, 500);
-    report.push(`| FAIL | ${name} | ${text.replaceAll('|', '/')} |`); console.log(`FAIL ${name}: ${text}`); try { picture(`failed-${failed}`); } catch {}
+    report.push(`| FAIL | ${name} | ${text.replaceAll('|', '/')} |`); console.log(`FAIL ${name}: ${text}`); if (failed === 1) await explain();
+    try { picture(`failed-${path.basename(process.argv[1], '.ts')}-${failed}`); } catch {}
   }
 }
 
@@ -101,7 +125,6 @@ export const failures = () => failed;
 
 /** Writes the report and ends the test. */
 export async function finish(title: string): Promise<never> {
-  if (failed) await explain();
   await disconnect();
   const name = title.toLowerCase().replaceAll(' ', '-');
   try { fs.copyFileSync(path.join(data, 'pullio.log'), path.join(results, `${name}.log`)); } catch {}

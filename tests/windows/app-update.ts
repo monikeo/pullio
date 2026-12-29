@@ -15,7 +15,7 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { installerName, signRelease } from '../../src/lib/updater.server';
 import { bundleServer } from '../../scripts/bundle-server.mjs';
-import { check, data, disconnect, exe, files, finish, folder, install, installerOf, launch, openTab, page, picture, powershell, program, registry, running, same, sleep, until, version } from './app';
+import { check, closeWindow, data, disconnect, exe, files, finish, folder, install, installerOf, launch, openTab, page, picture, powershell, program, registry, running, same, sleep, until, version, windowState } from './app';
 
 const next = version.replace(/\d+$/, (patch) => String(Number(patch) + 1));
 const pair = () => crypto.generateKeyPairSync('ed25519'); const ours = pair(); const stranger = pair();
@@ -32,7 +32,7 @@ await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
 const updates = path.join(data, 'pullio-data', 'updates');
 const waiting = () => fs.existsSync(updates) ? fs.readdirSync(updates).filter((name) => name.includes('setup')) : [];
 const installed = () => powershell(`(Get-Item '${exe}').VersionInfo.ProductVersion`);
-const shown = () => powershell('(Get-Process Pullio -ErrorAction SilentlyContinue).MainWindowHandle') !== '0';
+
 /** The older version, with a server that trusts the key of this test. */
 async function installOld() {
   site.list = null; site.file = update; install();
@@ -71,14 +71,14 @@ await check('Quitting installs a waiting update, and Pullio stays closed', async
   await disconnect(); await installOld(); site.list = listFor(ours.privateKey); launch(); const win = await page(60_000); await openTab(win, 'Settings');
   await win.getByRole('region', { name: 'Windows app' }).getByText(`Pullio ${next} is ready`, { exact: false }).waitFor({ timeout: 30_000 });
   const keep = win.getByLabel(/Keep running/i); await keep.uncheck(); await until('the box', () => keep.isEnabled()); await disconnect();
-  powershell('(Get-Process Pullio).CloseMainWindow()'); await until('the new version', () => running('Pullio', 'pullio-core') === '0' && installed() === next, 60_000);
+  closeWindow(); await until('the new version', () => running('Pullio', 'pullio-core') === '0' && installed() === next, 60_000);
   await sleep(4000); same(running('Pullio', 'pullio-core'), '0', 'running parts');
 });
 
 await check('Without an open window, an update installs by itself and Pullio stays in the background', async () => {
   await installOld(); site.list = listFor(ours.privateKey); launch('--hidden');
   await until('the new version', () => installed() === next && running('pullio-core') === '1' && running('Pullio') === '1', 90_000);
-  await sleep(4000); same(shown(), false, 'a visible window'); await until('no installer on disk', () => !waiting().length);
+  await sleep(4000); same(windowState(), 'none', 'the window'); await until('no installer on disk', () => !waiting().length);
 });
 
 server.closeAllConnections(); server.close();
