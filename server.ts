@@ -27,6 +27,7 @@ import { AnalysisPool, MediaSummary, isPlaylistUrl, parseFirstJson, platformArgs
 import { detectMediaFile, preferMp4Audio, shortQuality } from './src/lib/mediaFormats.server';
 import { AUDIO_TARGETS, ConversionPlan, MediaProbe, MediaTracks, VideoChip, VideoMode, conversionErrorMessage, conversionPlans, lowerPriority, parseMediaProbe, parseMediaTracks, usesH264 } from './src/lib/conversion.server';
 import { CookieLeases } from './src/lib/cookieLease.server';
+import { SavedAnalyses } from './src/lib/savedAnalyses.server';
 import { EgressProxy, needsEgressProxy } from './src/lib/egressProxy.server';
 import { isAbortError, removeStaleToolFolders, removeToolFolder, runTool, spawnTool, stopAllProcesses, stopProcessTree } from './src/lib/processes.server';
 import { contentSecurityPolicy, createClientHandler } from './src/lib/staticFiles.server';
@@ -381,12 +382,14 @@ async function readEngineJson(url: string, args: string[], limits: { timeoutMs: 
 
 /** Metadata and formats for one video. Repeated requests within a few minutes reuse the result. */
 function analyzeMedia(url: string, signal?: AbortSignal): Promise<MediaSummary> {
-  return analysisPool.run(url, async (running) => summarizeMedia(
-    await readEngineJson(url, ["--dump-json", "--no-playlist", "--playlist-items", "1"], { timeoutMs: 90_000, maxBytes: 15 * 1024 * 1024 }, running)
-  ), signal);
+  return analysisPool.run(url, async (running) => {
+    const info = await readEngineJson(url, ["--dump-json", "--no-playlist", "--playlist-items", "1"], { timeoutMs: 90_000, maxBytes: 15 * 1024 * 1024 }, running);
+    savedAnalyses.save(url, info);
+    return summarizeMedia(info);
+  }, signal);
 }
 
-function forgetAnalyses() { analysisPool.clear(); playlistPool.clear(); }
+function forgetAnalyses() { analysisPool.clear(); playlistPool.clear(); return savedAnalyses.clear(); }
 
 /** Aborts when the client goes away before its answer is ready. */
 function clientSignal(res: express.Response): AbortSignal {
@@ -659,6 +662,7 @@ const UPLOADS_DIR = storageFolder("uploads");
 const CONVERTED_DIR = storageFolder("converted");
 
 const cookieLeases = new CookieLeases(COOKIES_FILE, path.join(STORAGE_ROOT, 'pullio-data'));
+const savedAnalyses = new SavedAnalyses(path.join(STORAGE_ROOT, 'pullio-data'));
 
 
 // Allowed media extensions whitelist and dangerous extension blacklist
@@ -1174,7 +1178,7 @@ const MAX_WAITING_CONVERSIONS = 200;
 const MAX_SOCKETS = 200;
 
 async function startServer() {
-  await Promise.all([recoverDownloadQueue(), cookieLeases.cleanUp(), removeStaleToolFolders()]);
+  await Promise.all([recoverDownloadQueue(), cookieLeases.cleanUp(), savedAnalyses.cleanUp(), removeStaleToolFolders()]);
   if (needsEgressProxy(HOST)) await egressProxy.start();
   const app = express();
   app.disable('x-powered-by');
@@ -2680,7 +2684,7 @@ async function startServer() {
     pendingConversionQueue.length = 0;
     await stopAllProcesses();
     await Promise.allSettled(activeDownloadWorkers.values());
-    await downloadJournal.flush();
+    await Promise.all([downloadJournal.flush(), savedAnalyses.clear()]);
     egressProxy.stop(); server.close(); wss.close(); removeToolFolder(); process.exit(0);
   };
   // SIGHUP also covers closing the console window on Windows.
@@ -2810,7 +2814,8 @@ async function processDownloadJob(jobId: string) {
     const demo = isDemoUrl(job.url);
     if (!demo) run = await prepareEngineRun(job.url);
     if (jobQueue.get(jobId) !== job || job.status !== 'downloading' || shuttingDown) return;
-    await runDownloadWorker(job, {
+    const download = (infoFile: string | null) => runDownloadWorker(job, {
+      infoFile,
       directory: DOWNLOADS_DIR, executable: YT_DLP_PATH, format: job.type === 'video' && job.targetContainer === 'mp4' ? preferMp4Audio(getYtDlpFormatArg(job.itag, job.type)) : getYtDlpFormatArg(job.itag, job.type),
       runtimeArgs: run.args, ffmpeg: ffmpegPath || '', ffmpegDirectory: FFMPEG_DIR,
       demo, processes: activeChildProcesses,
@@ -2844,6 +2849,19 @@ async function processDownloadJob(jobId: string) {
         broadcastJobUpdate(jobId, true);
       },
     });
+    const infoFile = demo ? null : await savedAnalyses.open(job.url);
+    if (jobQueue.get(jobId) !== job || job.status !== 'downloading' || shuttingDown) return;
+    try {
+      await download(infoFile);
+    } catch (error) {
+      // The site can refuse addresses it gave out earlier. Look the link up again before calling it a failure.
+      if (!infoFile || jobQueue.get(jobId) !== job || job.status !== 'downloading' || shuttingDown) throw error;
+      log.warn("QUEUE", `Job ${jobId} could not use the saved analysis; looking the link up again. ${String((error as Error)?.message || '').trim().split(/\r?\n/).pop()?.slice(0, 200)}`);
+      await savedAnalyses.forget(job.url);
+      await run.release(false); run = await prepareEngineRun(job.url);
+      if (jobQueue.get(jobId) !== job || job.status !== 'downloading' || shuttingDown) return;
+      await download(null);
+    }
   } catch (error) {
     if (jobQueue.get(jobId) !== job || job.status !== 'downloading' || shuttingDown) return;
     const reason = error instanceof Error ? error.message : 'The download could not finish.';
@@ -2886,6 +2904,7 @@ const sweepTimer = setInterval(async () => {
   if (sweeping || shuttingDown) return;
   sweeping = true;
   try {
+    await savedAnalyses.removeExpired();
     const now = Date.now();
     const expiryMs = 15 * 60 * 1000; // 15 minutes
     const activeConversions = Array.from(conversionJobs.values()).filter(

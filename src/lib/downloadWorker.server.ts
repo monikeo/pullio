@@ -22,6 +22,8 @@ export function describeEngineFailure(stderr: string): string {
 
 export async function runDownloadWorker(job: DownloadRecord, options: {
   directory: string; executable: string; format: string; runtimeArgs: string[]; ffmpeg: string; ffmpegDirectory: string;
+  /** yt-dlp's saved answer about this link, so it does not have to be looked up again. */
+  infoFile?: string | null;
   demo: boolean; processes: Map<string, any>; current: () => boolean; update: (force?: boolean) => void;
   stop: () => Promise<void>; complete: (filePath: string, size: number) => void;
   metadata?: (meta: { title?: unknown; thumbnail?: unknown; uploader?: unknown }) => void;
@@ -49,7 +51,7 @@ export async function runDownloadWorker(job: DownloadRecord, options: {
     args.push('--merge-output-format', job.targetContainer || 'mkv', '--remux-video', job.targetContainer || 'mkv');
   }
   if (options.ffmpegDirectory) args.push(...metadataEmbedArgs(job));
-  args.push('--', job.url);
+  if (options.infoFile) args.push('--load-info-json', options.infoFile); else args.push('--', job.url);
   const demoFile = path.join(options.directory, `${job.jobId}.${job.targetContainer || (job.type === 'audio' ? 'mp3' : 'mp4')}`);
   const demoVideoEncoder = job.targetContainer === 'webm' ? ['-c:v', 'libvpx', '-deadline', 'realtime', '-c:a', 'libopus'] : ['-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac'];
   const demoArgs = job.type === 'audio'
