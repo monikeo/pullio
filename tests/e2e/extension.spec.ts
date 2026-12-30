@@ -59,11 +59,12 @@ const test = base.extend<{ page: Page; sent: () => Promise<string[]> }, { contex
     if (isFirefox) await installInFirefox(port, extension);
     // Everything that a page asks for is answered here.
     await context.route(/^https?:/, (route) => route.fulfill({ contentType: 'text/html', headers: { 'Content-Security-Policy': STRICT }, body: PAGE + (/novideo/.test(route.request().url()) ? '' : VIDEO) + (/leftover/.test(route.request().url()) ? '<pullio-button></pullio-button>' : '') }));
-    await context.addInitScript(() => {
+    await context.addInitScript((stopLinks) => {
       const seen: string[] = []; Object.assign(window, { seen, keys: 0 });
-      (window as any).navigation.addEventListener('navigate', (event: any) => { if (event.destination.url.startsWith('pullio:')) seen.push(event.destination.url); });
+      // The link stops here. Otherwise the browser can ask whether to open it, and no click reaches the page until someone answers.
+      (window as any).navigation.addEventListener('navigate', (event: any) => { if (!event.destination.url.startsWith('pullio:')) return; seen.push(event.destination.url); if (stopLinks) event.preventDefault(); });
       document.addEventListener('keydown', () => { (window as any).keys++; });
-    });
+    }, !isFirefox);
     await use(context);
     await context.close(); fs.rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }, { scope: 'worker' }],

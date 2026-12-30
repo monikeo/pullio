@@ -310,7 +310,8 @@ Checked on Windows 11 on 2026-12-30. Unless a row says otherwise, the pages are 
 | A click in Firefox without Pullio | PASS: the page stays as it is |
 | Installed app, with the extension in real Edge and Chrome 159 on a stand-in page: the button, the toolbar menu, and **Copy clean link** while Smart copy is on each open the small window | PASS on GitHub's Windows Server 2025, run 52756900661. All 27 checks of that run passed |
 | The ZIP files as people use them: unpacked in the installed Edge and Chrome 159, and as a ZIP file in the installed Firefox 162 | PASS |
-| The browser's own "Open Pullio?" question, and real pages while signed in | NOT TESTED |
+| While the browser asks whether to open another program | Clicks do not reach the page until someone answers. Seen in Chromium with another kind of link. On Linux, this made a test fail in one of four runs. The test no longer causes the question |
+| Answering the browser's own "Open Pullio?" question, and real pages while signed in | NOT TESTED |
 
 While **Browser button** is off, Pullio ignores the extension like the bookmark, because both send the same kind of link. That was checked with the link itself, not with the extension.
 
