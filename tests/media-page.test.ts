@@ -12,7 +12,7 @@ test('copied links to one video, post or track are recognized on every platform'
     'Douyin video': [`https://www.douyin.com/video/${ID}`, `https://www.douyin.com/user/self?modal_id=${ID}`, 'https://v.douyin.com/iRNBho6u/'],
     'Facebook video': ['https://www.facebook.com/watch/?v=123456789', 'https://m.facebook.com/watch?ref=x&v=123456789', 'https://www.facebook.com/reel/123456789', 'https://www.facebook.com/share/v/AbC123/', 'https://www.facebook.com/share/r/AbC123/', 'https://www.facebook.com/some.page/videos/a-title/123456789/', 'https://fb.watch/aBc_1/'],
     'Instagram post': ['https://www.instagram.com/p/CaBc_1-x/', 'https://www.instagram.com/reel/CaBc/?igsh=x', 'https://www.instagram.com/reels/CaBc/', 'https://www.instagram.com/some.one/reel/CaBc/'],
-    'Bilibili video': ['https://www.bilibili.com/video/BV1xx411c7mD/?spm_id_from=333', 'https://b23.tv/aBc123', 'https://www.bilibili.com/bangumi/play/ep12345'],
+    'Bilibili video': ['https://www.bilibili.com/video/BV1xx411c7mD/?spm_id_from=333', 'https://www.bilibili.com/en/video/BV1xx411c7mD/', 'https://b23.tv/aBc123', 'https://www.bilibili.com/bangumi/play/ep12345'],
     'X post': ['https://x.com/someone/status/1234567890?s=20', 'https://twitter.com/i/web/status/1234567890'],
     'Reddit post': ['https://www.reddit.com/r/videos/comments/abc123/a_title/', 'https://www.reddit.com/r/videos/s/AbC123', 'https://v.redd.it/abc123', 'https://redd.it/abc123'],
     'Vimeo video': ['https://vimeo.com/76979871', 'https://vimeo.com/channels/staffpicks/76979871', 'https://player.vimeo.com/video/76979871'],
@@ -24,6 +24,8 @@ test('copied links to one video, post or track are recognized on every platform'
   for (const [label, links] of Object.entries(pages)) for (const link of links) {
     const page = mediaPageIn(` ${link}\n`); assert.equal(page?.label, label, link);
     assert.deepEqual(page?.choices, label === 'SoundCloud track' ? ['audio'] : ['video', 'audio'], link); assert.match(page!.url, /^https?:\/\//);
+    // The browser extension copies and sends the clean link.
+    assert.deepEqual(mediaPageIn(page!.url), page, `the clean link of ${link}`);
   }
   assert.deepEqual(mediaPageIn('https://www.youtube.com/playlist?list=PLabc'), { url: 'https://www.youtube.com/playlist?list=PLabc', label: 'YouTube playlist', choices: [] });
   assert.deepEqual(mediaPageIn('https://soundcloud.com/artist/sets/album')?.choices, []);

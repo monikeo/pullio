@@ -5,8 +5,7 @@ import type { ProviderType } from '../types';
  * hostname (exact match or a subdomain), never on raw substrings, so hosts such
  * as `dropbox.com` or `netflix.com` are not mistaken for `x.com`.
  */
-const PROVIDER_HOSTS: ReadonlyArray<readonly [Exclude<ProviderType, 'generic' | 'unknown'>, readonly string[]]> = [
-  ['youtube', ['youtube.com', 'youtu.be', 'youtube-nocookie.com']],
+const PROVIDER_HOSTS: Array<readonly [Exclude<ProviderType, 'generic' | 'unknown'>, readonly string[]]> = [
   ['tiktok', ['tiktok.com']],
   ['douyin', ['douyin.com', 'iesdouyin.com']],
   ['facebook', ['facebook.com', 'fb.watch', 'fb.com']],
@@ -19,6 +18,8 @@ const PROVIDER_HOSTS: ReadonlyArray<readonly [Exclude<ProviderType, 'generic' | 
   ['xiaohongshu', ['xiaohongshu.com', 'xhslink.com']],
   ['soundcloud', ['soundcloud.com']],
 ];
+// The browser extension for Chrome and Edge is built without everything that has this label.
+YOUTUBE: PROVIDER_HOSTS.push(['youtube', ['youtube.com', 'youtu.be', 'youtube-nocookie.com']]);
 
 export function hostMatches(hostname: string, domain: string): boolean {
   const host = hostname.toLowerCase().replace(/\.$/, '');

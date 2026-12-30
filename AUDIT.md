@@ -287,6 +287,28 @@ Checked in the installed app on the same kind of machine, in run 52572089390. Al
 
 Copied text is read only while Smart copy is on. It stays on the computer, is not saved, and no website is contacted before a click.
 
+### Browser extension (new, not in a store)
+
+Checked on Windows 11 on 2026-12-30. Unless a row says otherwise, the pages are stand-ins at the real addresses, and a stand-in takes the place of Pullio.
+
+| Check | Status |
+| :--- | :--- |
+| `npm run test:e2e` with the 7 new tests | 45 of 45 in Chromium. In Firefox, 6 of the 7 new tests; Playwright cannot open the toolbar menu there |
+| `npm run test:server` with the 2 new tests | 63 of 63 |
+| The button appears on 11 websites, and on YouTube only in Firefox. It stays away from playlists, start pages, posts without a video, and other websites | PASS |
+| Strict page rules and hostile page styles do not affect the button, and the page's own code cannot press it | PASS |
+| A click sends one link without tracking parts, also after a double click. The page stays as it was | PASS |
+| Keyboard, hiding on one website, Undo, toolbar menu | PASS |
+| The version for Chrome and Edge contains nothing about YouTube, and the only permission is to save settings | PASS |
+| Installed Chrome 159 and Edge 159 | PASS: button, click, help, hiding, and menu |
+| Installed Firefox 162 on the real YouTube page | PASS: a click passed the right link to a stand-in program. The toolbar menu was not tried |
+| One real page each, without signing in | The button appeared on Instagram, SoundCloud, Pinterest, and Bilibili, and on TikTok and Facebook, where the chosen videos no longer exist. Vimeo showed it on its "are you human" page. X refused the test browser, and Reddit showed a robot check |
+| Links to Bilibili's English pages | FIXED: neither the extension nor the app recognized them. The video page switched to such an address by itself |
+| A click opens the small window of the installed app; so does **Copy clean link** while Smart copy is on | NOT TESTED. The check is written (`tests/windows/installed-app.ts`) but has not run on GitHub yet |
+| The browser's own "Open Pullio?" question, and real pages while signed in | NOT TESTED |
+
+While **Browser button** is off, Pullio ignores the extension like the bookmark, because both send the same kind of link. That was checked with the link itself, not with the extension.
+
 ## 7. Still open
 
 1. Douyin, XiaoHongShu, Vimeo, and Reddit with real cookies.
@@ -297,4 +319,6 @@ Copied text is read only while Smart copy is on. It stays on the computer, is no
 6. A publisher certificate for the Windows installer.
 7. Installing an update from a real GitHub release in the installed app.
 8. The browser button in a real bookmarks bar, in Firefox, and on the real YouTube page.
+9. The browser extension with the installed app, and on Reddit, X, Vimeo, Douyin, and XiaoHongShu.
+10. Whether the stores accept the extension. Chrome and Firefox do not allow extensions that only open another app, and Chrome bans unauthorized downloads on every website.
 

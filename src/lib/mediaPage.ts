@@ -17,7 +17,6 @@ const BOTH: MediaPage['choices'] = ['video', 'audio'];
  * channels and searches do not match. Short share links do, because they lead to one item.
  */
 const PAGES: Record<string, { label: string; page: RegExp; choices?: MediaPage['choices'] }> = {
-  youtube: { label: 'YouTube video', page: /^(?:[\w-]+\.)?youtube(?:-nocookie)?\.com\/(?:watch\?(?:.*&)?v=[\w-]{6,}|(?:shorts|live|embed|clip)\/[\w-]{6,})/ },
   tiktok: { label: 'TikTok video', page: /^(?:v[mt]\.tiktok\.com\/\w+|(?:[\w-]+\.)?tiktok\.com\/(?:@[^/]+\/(?:video|photo)\/\d+|t\/\w+))/ },
   douyin: { label: 'Douyin video', page: /^(?:v\.douyin\.com\/[\w-]+|(?:[\w-]+\.)?douyin\.com\/video\/\d+)/ },
   facebook: { label: 'Facebook video', page: /^(?:fb\.watch\/[\w-]+|(?:[\w-]+\.)?facebook\.com\/(?:watch\/?\?(?:.*&)?v=\d+|video\.php\?(?:.*&)?v=\d+|reel\/\d+|share\/[vr]\/[\w-]+|[^/]+\/videos\/(?:[^/]+\/)?\d+))/ },
@@ -35,9 +34,12 @@ const PAGES: Record<string, { label: string; page: RegExp; choices?: MediaPage['
 };
 
 const PLAYLISTS: Record<string, { label: string; page: RegExp }> = {
-  youtube: { label: 'YouTube playlist', page: /^(?:[\w-]+\.)?youtube\.com\/playlist\?(?:.*&)?list=[\w-]+/ },
   soundcloud: { label: 'SoundCloud playlist', page: /^(?:[\w-]+\.)?soundcloud\.com\/[\w-]+\/sets\/[\w-]+/ },
 };
+
+// The browser extension for Chrome and Edge is built without everything that has this label.
+YOUTUBE: PAGES.youtube = { label: 'YouTube video', page: /^(?:[\w-]+\.)?youtube(?:-nocookie)?\.com\/(?:watch\?(?:.*&)?v=[\w-]{6,}|(?:shorts|live|embed|clip)\/[\w-]{6,})/ };
+YOUTUBE: PLAYLISTS.youtube = { label: 'YouTube playlist', page: /^(?:[\w-]+\.)?youtube\.com\/playlist\?(?:.*&)?list=[\w-]+/ };
 
 /** The longest copied text that is looked at. A link with its title is much shorter. */
 const MAX_TEXT = 2000;
