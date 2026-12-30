@@ -7,13 +7,14 @@ export function normalizeMediaUrl(rawUrl: string): string {
   let url = rawUrl.trim();
 
   // YouTube: Normalize mobile links and shortlinks to canonical watch links
-  if (url.includes('youtu.be/')) {
+  // The browser extension for Chrome and Edge is built without everything that has this label.
+  YOUTUBE: if (url.includes('youtu.be/')) {
     const ytMatch = url.match(/youtu\.be\/([a-zA-Z0-9_-]+)/i);
     if (ytMatch && ytMatch[1]) {
       return `https://www.youtube.com/watch?v=${ytMatch[1]}`;
     }
   }
-  if (url.includes('m.youtube.com/watch')) {
+  YOUTUBE: if (url.includes('m.youtube.com/watch')) {
     url = url.replace('m.youtube.com', 'www.youtube.com');
   }
 
@@ -49,6 +50,9 @@ export function normalizeMediaUrl(rawUrl: string): string {
       return `https://www.douyin.com/video/${mobileVideoMatch[1]}`;
     }
   }
+
+  // Bilibili: the English website puts its language in front, which yt-dlp does not know
+  url = url.replace(/bilibili\.com\/[a-z]{2}\/video\//i, 'bilibili.com/video/');
 
   // Bilibili: bvid in query params or short links
   if (url.includes('bilibili.com') && !url.includes('/video/')) {

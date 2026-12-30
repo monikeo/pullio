@@ -7,8 +7,10 @@
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { chromium } from '@playwright/test';
+import { buildExtension } from '../../scripts/build-extension';
 import { check, closeWindow, copy, data, disconnect, evaluate, exe, failures, files, finish, folder, folderSize, install, installerOf, launch, megabytes, offerPage, offerState, openTab, page, picture, powershell, program, quit, registry, results, running, same, showWindow, sleep, tree, until, version, windowState } from './app';
 
 const SONG = 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3';
@@ -144,6 +146,28 @@ await check('The browser button offers the open page in Edge and Chrome', async 
       await tab.goto(link); await tab.evaluate(code); const offer = await offerPage(id); same(tab.url(), link, 'the page in the browser'); picture(`offer-${channel}`);
       await offer.getByRole('button', { name: 'Close' }).click(); await until('the closed small window', () => offerState() === 'none');
     } finally { await other.close(); }
+  }
+  return versions.join(', ');
+});
+
+await check('The browser extension offers the page of a video in Edge and Chrome', async () => {
+  const extension = await buildExtension('chrome'); const versions: string[] = [];
+  // The check before this one has told both browsers to open Pullio without a question.
+  for (const [channel, id] of [['msedge', '7300000000000000001'], ['chrome', '7300000000000000002']]) {
+    const context = await chromium.launchPersistentContext(fs.mkdtempSync(path.join(os.tmpdir(), 'pullio-browser-')), { channel, headless: false, args: ['--enable-unsafe-extension-debugging'], ignoreDefaultArgs: ['--disable-extensions'] });
+    const closeOffer = async () => { await (await offerPage(id)).getByRole('button', { name: 'Close' }).click(); await until('the closed small window', () => offerState() === 'none'); };
+    try {
+      const browser = context.browser()!; const installed = await (await browser.newBrowserCDPSession()).send('Extensions.loadUnpacked', { path: extension }); versions.push(`${channel} ${browser.version()}`);
+      const tab = await context.newPage(); const link = `https://www.tiktok.com/@some.one/video/${id}`;
+      await tab.route(/^https?:/, (route) => route.fulfill({ contentType: 'text/html', body: '<title>Video</title>' }));
+      await tab.goto(link); await tab.getByRole('button', { name: 'Download', exact: true }).click(); await offerPage(id); same(tab.url(), link, 'the page in the browser'); picture(`extension-${channel}`); await closeOffer();
+      // The toolbar menu, in a tab behind the page. A test cannot click the toolbar.
+      const opened = context.waitForEvent('page'); await tab.bringToFront(); await (await context.newCDPSession(tab)).send('Target.createTarget', { url: `chrome-extension://${installed.id}/menu.html`, background: true });
+      // Smart copy is on since an earlier check, so a link copied here is offered like every other one.
+      // The menu must see the page in front before it comes to the front itself.
+      const menu = await opened; const copyLink = menu.getByRole('button', { name: 'Copy clean link' }); await copyLink.waitFor(); await menu.bringToFront(); await copyLink.click(); await menu.getByText('Copied without tracking parts').waitFor(); await closeOffer();
+      await tab.bringToFront(); await menu.getByRole('button', { name: 'Download with Pullio' }).dispatchEvent('click'); await closeOffer(); same(tab.url(), link, 'the page after the menu');
+    } finally { await context.close(); }
   }
   return versions.join(', ');
 });
