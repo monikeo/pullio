@@ -269,7 +269,7 @@ GitHub Actions builds the installer, installs it on a clean Windows Server 2025 
 - Known problems in packages: 0 in npm. For the 456 Rust packages, only three "no longer maintained" notes, all in a Linux-only part.
 - Not covered: the installer has no publisher certificate, so Windows warns when it is started. Other programs running under the same Windows account can read what the app can read.
 
-### Smart copy and the browser button (after 2.2.0, not released yet)
+### Smart copy and the browser button (new in 2.3.0)
 
 Checked in the installed app on the same kind of machine, in run 52572089390. All 26 checks of that run passed: 22 on using the app and 4 on updating it.
 
