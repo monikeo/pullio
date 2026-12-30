@@ -39,10 +39,16 @@ shadow.append(make('style', { textContent: STYLE }), box, spoken);
 for (const [property, value] of Object.entries({ all: 'initial', position: 'fixed', right: '0', bottom: '18vh', 'z-index': '2147483647' })) host.style.setProperty(property, value, 'important');
 // The page has its own keyboard shortcuts, such as Space for pause. They are not meant here.
 for (const type of ['click', 'dblclick', 'pointerdown', 'mousedown', 'keydown', 'keypress', 'keyup']) host.addEventListener(type, (event) => event.stopPropagation());
+// A click leaves the keyboard where it was, such as in the video player.
+host.addEventListener('mousedown', (event) => event.preventDefault());
+// Holding Enter would press again and again.
+host.addEventListener('keydown', (event) => { if (event.repeat && event.key === 'Enter') event.preventDefault(); });
 
 let isHidden = false;
 /** The address that the button belongs to. These websites change it without loading a new page. */
 let address = '';
+/** This address has shown a video. Scrolling can remove it later. */
+let sawVideo = false;
 /** Showing a message instead of the button. */
 let isTalking = false;
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -52,9 +58,7 @@ function videoHere(): string | null {
   const page = mediaPageIn(location.href);
   // A playlist has nothing to choose from.
   if (!page?.choices.length) return null;
-  // At a new address, the video of the last one can still be there for a moment. Later, scrolling can remove the right one.
-  const hasVideo = address === location.href && (host.isConnected || document.querySelector('video, shreddit-player, shreddit-player-2'));
-  return !mixed || hasVideo ? page.url : null;
+  return !mixed || sawVideo && address === location.href ? page.url : null;
 }
 
 /** Replaces what is shown. Someone who uses the keyboard stays inside. */
@@ -108,16 +112,21 @@ function hide() {
 function check() {
   // Someone has updated or removed the extension. A new one brings its own button.
   if (!chrome.runtime?.id) { clearInterval(clock); return host.remove(); }
-  const url = videoHere(); const isNew = address !== location.href;
-  if (isNew) { address = location.href; if (isTalking) showButton(); }
+  // The video of the last address can still be there for a moment, so a new address is looked at next time.
+  if (address !== location.href) { address = location.href; sawVideo = false; if (isTalking) showButton(); }
+  else sawVideo ||= Boolean(document.querySelector('video, shreddit-player, shreddit-player-2'));
   if (isTalking) return;
-  if (!url || isHidden) host.remove(); else if (!host.isConnected) document.documentElement.append(host);
+  if (!videoHere() || isHidden || document.fullscreenElement) host.remove(); else if (!host.isConnected) document.documentElement.append(host);
 }
 
 const readSettings = async () => { isHidden = (await hiddenSites()).includes(site); check(); };
 
+// After an update, Firefox leaves the button of the old version behind, and nothing answers it.
+for (const old of document.querySelectorAll('pullio-button')) old.remove();
 showButton();
 const clock = setInterval(() => { if (!document.hidden) check(); }, 1000);
 chrome.runtime.onMessage.addListener((message, _sender, answer) => { if (message === 'here') answer({ site, url: videoHere() } satisfies Here); });
 chrome.storage.onChanged.addListener(() => void readSettings());
+// A page that comes back with the Back button has missed the changes.
+addEventListener('pageshow', () => void readSettings());
 void readSettings();

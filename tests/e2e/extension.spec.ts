@@ -58,7 +58,7 @@ const test = base.extend<{ page: Page; sent: () => Promise<string[]> }, { contex
       : { channel: 'chromium', args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`] });
     if (isFirefox) await installInFirefox(port, extension);
     // Everything that a page asks for is answered here.
-    await context.route(/^https?:/, (route) => route.fulfill({ contentType: 'text/html', headers: { 'Content-Security-Policy': STRICT }, body: PAGE + (/novideo/.test(route.request().url()) ? '' : VIDEO) }));
+    await context.route(/^https?:/, (route) => route.fulfill({ contentType: 'text/html', headers: { 'Content-Security-Policy': STRICT }, body: PAGE + (/novideo/.test(route.request().url()) ? '' : VIDEO) + (/leftover/.test(route.request().url()) ? '<pullio-button></pullio-button>' : '') }));
     await context.addInitScript(() => {
       const seen: string[] = []; Object.assign(window, { seen, keys: 0 });
       (window as any).navigation.addEventListener('navigate', (event: any) => { if (event.destination.url.startsWith('pullio:')) seen.push(event.destination.url); });
@@ -115,8 +115,9 @@ test('a click sends the clean link, and the page stays as it is', async ({ page,
 
   await download(page).dblclick(); await expect(page.getByRole('status'), 'a double click counts once').toHaveText('Sent to Pullio');
   await expect.poll(async () => (await sent()).length).toBe(1); const [link] = await sent();
-  expect(new URL(link).host).toBe('offer'); expect(new URL(link).searchParams.get('url')).toBe(`https://www.tiktok.com/@some.one/video/${ID}?lang=en`);
+  expect(new URL(link).host).toBe('offer'); expect(new URL(link).searchParams.get('url')).toBe(`https://www.tiktok.com/@some.one/video/${ID}`);
   expect(page.url()).toBe(address); await expect(page.getByText('A page')).toBeAttached();
+  await page.keyboard.press('Space'); expect(await page.evaluate(() => (window as any).keys), 'after a click, the keys belong to the page').toBe(1);
 
   await page.getByRole('button', { name: 'Nothing happened?' }).click();
   await expect(page.getByRole('link', { name: 'Get it for Windows' })).toHaveAttribute('href', 'https://github.com/monikeo/pullio/releases/latest');
@@ -124,7 +125,7 @@ test('a click sends the clean link, and the page stays as it is', async ({ page,
 });
 
 test('the keyboard works, and the page does not notice', async ({ page, sent }) => {
-  await page.goto('https://vimeo.com/76979871'); await download(page).focus(); await page.keyboard.press('Enter');
+  await page.goto('https://vimeo.com/76979871'); await download(page).focus(); await page.keyboard.down('Enter'); await page.keyboard.down('Enter'); await page.keyboard.down('Enter'); await page.keyboard.up('Enter');
   await expect(page.getByRole('button', { name: 'Nothing happened?' })).toBeFocused(); await expect.poll(sent).toEqual(['pullio://offer?url=https%3A%2F%2Fvimeo.com%2F76979871']);
   await page.keyboard.press('Space'); await expect(page.getByRole('button', { name: 'Close' })).toBeFocused();
   await page.keyboard.press('Enter'); await expect(download(page)).toBeFocused();
@@ -140,6 +141,12 @@ test('the button follows the address on websites that never load a new page', as
   await page.evaluate(() => document.body.append(document.createElement('video'))); await expect(download(page)).toBeVisible();
   await download(page).click(); await expect.poll(sent).toEqual(['pullio://offer?url=https%3A%2F%2Fx.com%2Fsomeone%2Fstatus%2F2']);
   await go('/home'); await expect(other(page)).toHaveCount(0);
+});
+
+test('there is one button, and none during full screen', async ({ page }) => {
+  await page.goto('https://vimeo.com/76979871?leftover'); await expect(download(page)).toBeVisible(); await expect(other(page), 'the button of an old version is gone').toHaveCount(1);
+  await page.evaluate(() => document.documentElement.requestFullscreen()); await expect(other(page)).toHaveCount(0);
+  await page.evaluate(() => document.exitFullscreen()); await expect(download(page)).toBeVisible();
 });
 
 test('the button can be hidden on one website, and shown again', async ({ page, context1 }) => {

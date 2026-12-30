@@ -293,8 +293,8 @@ Checked on Windows 11 on 2026-12-30. Unless a row says otherwise, the pages are 
 
 | Check | Status |
 | :--- | :--- |
-| `npm run test:e2e` with the 7 new tests | 45 of 45 in Chromium. In Firefox, 6 of the 7 new tests; Playwright cannot open the toolbar menu there |
-| `npm run test:server` with the 2 new tests | 63 of 63 |
+| `npm run test:e2e` with the 8 new tests | 46 of 46 in Chromium. In Firefox, 7 of the 8 new tests; Playwright cannot open the toolbar menu there |
+| `npm run test:server` with the 3 new tests | 64 of 64 |
 | The button appears on 11 websites, and on YouTube only in Firefox. It stays away from playlists, start pages, posts without a video, and other websites | PASS |
 | Strict page rules and hostile page styles do not affect the button, and the page's own code cannot press it | PASS |
 | A click sends one link without tracking parts, also after a double click. The page stays as it was | PASS |
@@ -304,6 +304,10 @@ Checked on Windows 11 on 2026-12-30. Unless a row says otherwise, the pages are 
 | Installed Firefox 162 on the real YouTube page | PASS: a click passed the right link to a stand-in program. The toolbar menu was not tried |
 | One real page each, without signing in | The button appeared on Instagram, SoundCloud, Pinterest, and Bilibili, and on TikTok and Facebook, where the chosen videos no longer exist. Vimeo showed it on its "are you human" page. X refused the test browser, and Reddit showed a robot check |
 | Links to Bilibili's English pages | FIXED: neither the extension nor the app recognized them. The video page switched to such an address by itself |
+| Links without tracking parts | FIXED: several names from Reddit, X, TikTok, Instagram, and Facebook stayed in the link, and some tell who shared it. Now a link keeps only the parts it needs. Smart copy uses the same rule |
+| SoundCloud help pages, tags, and lists counted as tracks | FIXED, also for Smart copy |
+| Space after a click on the button | FIXED: it pressed the button again instead of pausing the video |
+| A click in Firefox without Pullio | PASS: the page stays as it is |
 | A click opens the small window of the installed app; so does **Copy clean link** while Smart copy is on | NOT TESTED. The check is written (`tests/windows/installed-app.ts`) but has not run on GitHub yet |
 | The browser's own "Open Pullio?" question, and real pages while signed in | NOT TESTED |
 

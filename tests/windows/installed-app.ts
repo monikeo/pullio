@@ -164,8 +164,9 @@ await check('The browser extension offers the page of a video in Edge and Chrome
       // The toolbar menu, in a tab behind the page. A test cannot click the toolbar.
       const opened = context.waitForEvent('page'); await tab.bringToFront(); await (await context.newCDPSession(tab)).send('Target.createTarget', { url: `chrome-extension://${installed.id}/menu.html`, background: true });
       // Smart copy is on since an earlier check, so a link copied here is offered like every other one.
-      const menu = await opened; await menu.bringToFront(); await menu.getByRole('button', { name: 'Copy clean link' }).click(); await menu.getByText('Copied without tracking parts').waitFor(); await closeOffer();
-      await tab.bringToFront(); await menu.getByRole('button', { name: 'Download with Pullio' }).click(); await closeOffer(); same(tab.url(), link, 'the page after the menu');
+      // The menu must see the page in front before it comes to the front itself.
+      const menu = await opened; const copyLink = menu.getByRole('button', { name: 'Copy clean link' }); await copyLink.waitFor(); await menu.bringToFront(); await copyLink.click(); await menu.getByText('Copied without tracking parts').waitFor(); await closeOffer();
+      await tab.bringToFront(); await menu.getByRole('button', { name: 'Download with Pullio' }).dispatchEvent('click'); await closeOffer(); same(tab.url(), link, 'the page after the menu');
     } finally { await context.close(); }
   }
   return versions.join(', ');

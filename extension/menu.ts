@@ -1,5 +1,5 @@
 /** The menu behind the Pullio icon in the browser's toolbar. */
-import { CHECK, hideOn, lines, make, offerLink, type Here } from './shared';
+import { CHECK, hiddenSites, hideOn, lines, make, offerLink, type Here } from './shared';
 
 const DOWNLOAD = 'M12 4v11M7 10.5l5 5 5-5M5 20h14';
 const COPY = 'M9 9h11v11H9zM5 15H4V4h11v1';
@@ -21,8 +21,7 @@ if (here?.url) {
 }
 
 if (here) {
-  const { hidden } = await chrome.storage.local.get({ hidden: [] as string[] });
-  const box = make('input', { type: 'checkbox', checked: !hidden.includes(here.site) });
+  const box = make('input', { type: 'checkbox', checked: !(await hiddenSites()).includes(here.site) });
   box.addEventListener('change', () => void hideOn(here.site, !box.checked));
   document.body.append(make('label', {}, box, `Show the button on ${__SITES__[here.site].name}`));
 }
