@@ -126,7 +126,7 @@ One or two short public links each, analyze + video + audio, without cookies. Re
 | Real iPhone, real Android phone | NOT TESTED | No devices here |
 | Windows 11 server | PASS | Everything above |
 | Linux server | PASS | GitHub Actions on Ubuntu with Python 3.11: lint, build, unit tests, and the browser tests in Chromium and Firefox. Downloads from real sites were not run there |
-| macOS server | PASS | GitHub Actions on a Mac with Python 3.11: lint, build, unit tests, Chromium (28 passed), WebKit and the iPhone profile (together 50 passed, 6 skipped). Downloads from real sites were not run there |
+| macOS server | PASS | GitHub Actions on a Mac with Python 3.11: lint, build, unit tests, Chromium (28 passed), WebKit and the iPhone profile (together 50 passed, 6 skipped). Downloads from real sites were not run there. Since 2026-12-30, no check runs on a Mac anymore, so later changes are not tested there |
 | Docker recipe in the README | NOT TESTED | Docker Desktop does not start on this PC. The old recipe used a system whose Python is too old for yt-dlp; corrected, but not run |
 
 ### Layout and accessibility
@@ -204,7 +204,7 @@ Regression tests are in `tests/server-regressions.test.ts`, `tests/server-harden
 | Missing limits on analyze, batch, thumbnail | Confirmed, fixed |
 | Service worker version by hand | Confirmed, fixed |
 | `npm run clean` on Windows | Confirmed, fixed |
-| No browser tests | Added. They run for every pull request on Windows, Linux, and macOS |
+| No browser tests | Added. They run for every pull request on Windows and Linux |
 
 ## 5. Speed work after the audit (2026-12-29)
 

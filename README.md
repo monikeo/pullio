@@ -141,7 +141,7 @@ npm run build
 npm run test:e2e
 ```
 
-Every pull request runs all of this on Windows, Linux, and macOS through GitHub Actions (`.github/workflows/checks.yml`): lint, the build, the unit tests, and the browser tests in Chromium, Firefox, WebKit, and an iPhone profile. When a browser test fails, its recording can be downloaded from the run's page.
+Every pull request runs all of this on Windows and Linux through GitHub Actions (`.github/workflows/checks.yml`): lint, the build, the unit tests, and the browser tests in Chromium, Firefox, WebKit, and an iPhone profile. When a browser test fails, its recording can be downloaded from the run's page.
 
 ---
 
