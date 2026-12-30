@@ -24,7 +24,6 @@ jobs:
         include:
           - { name: Windows, os: windows-latest }
           - { name: Linux, os: ubuntu-latest }
-          - { name: macOS, os: macos-latest }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,14 +41,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # WebKit runs on macOS, where it is closest to Safari. "phone" is WebKit with an iPhone screen.
-        # Both share one machine: GitHub has few Macs, and drops a check that waits too long for one.
+        # "phone" is WebKit with an iPhone screen. No check runs on a Mac: GitHub has few of them, and marks the whole run as
+        # failed when none is free in time.
         include:
           - { browser: chromium, name: Windows, os: windows-latest }
           - { browser: chromium, name: Linux, os: ubuntu-latest }
-          - { browser: chromium, name: macOS, os: macos-latest }
           - { browser: firefox, name: Linux, os: ubuntu-latest }
-          - { browser: webkit, name: macOS, os: macos-latest, title: webkit and phone, also: --project=phone }
+          - { browser: webkit, name: Linux, os: ubuntu-latest, title: webkit and phone, also: --project=phone }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

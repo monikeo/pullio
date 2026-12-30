@@ -14,8 +14,9 @@ test('converts files, keeps names in any language, and converts the same file ag
 
   const audio = row(app, 'ទឹក tone.wav');
   const [download] = await Promise.all([app.waitForEvent('download'), audio.getByRole('link', { name: 'Download' }).click()]);
-  // Only on a Mac does Playwright's WebKit read the full name, like Safari. Elsewhere it reads the plain-text one.
-  expect(download.suggestedFilename()).toBe(`${browserName === 'webkit' && process.platform !== 'darwin' ? '???' : 'ទឹក'} tone_converted.mp3`);
+  // The server sends every browser the same name. On a Mac, Playwright's WebKit reads it like Safari. On Linux it replaces the space, and on Windows it reads the plain-text name.
+  const inWebKit: Partial<Record<NodeJS.Platform, string>> = { linux: 'ទឹក_tone', win32: '??? tone' };
+  expect(download.suggestedFilename()).toBe(`${browserName === 'webkit' && inWebKit[process.platform] || 'ទឹក tone'}_converted.mp3`);
   expect(fs.statSync(await download.path()).size).toBeGreaterThan(20_000);
 
   await audio.getByRole('button', { name: /to another format/ }).click();
