@@ -165,18 +165,27 @@ An update must carry a signature from a key that is built into the installed app
 
 ### Browser extension
 
-Puts a **Download** button at the right edge of a page with one video, post, or track. A click sends the page's address to Pullio's small window, as long as **Browser button** is on in **Settings → Windows app**. The extension is not in a store yet, so build it and load it yourself:
+Puts a **Download** button at the right edge of a page with one video, post, or track. A click sends the page's address to Pullio's small window, as long as **Browser button** is on in **Settings → Windows app**. The extension is not in a store, so you load it yourself:
 
-```bash
-npm run extension
-```
+**Edge and Chrome** (120 or later)
 
-- **Edge and Chrome** (120 or later): Open `edge://extensions` or `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked**, and pick the folder `extension/dist/chrome`.
-- **Firefox** (140 or later): Open `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on**, and pick `extension/dist/firefox/manifest.json`. Firefox removes it when it closes.
+1. Download [pullio-extension-edge-chrome.zip](https://github.com/monikeo/pullio/releases/latest/download/pullio-extension-edge-chrome.zip) and unpack it into a folder that you keep. The browser reads the extension from there every time it starts.
+2. Open `edge://extensions` or `chrome://extensions` and turn on **Developer mode**.
+3. Choose **Load unpacked** and pick that folder.
+
+**Firefox** (140 or later)
+
+1. Download [pullio-extension-firefox.zip](https://github.com/monikeo/pullio/releases/latest/download/pullio-extension-firefox.zip).
+2. Open `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on**, and pick the ZIP file. Firefox removes the extension when it closes, because it only keeps extensions that Mozilla has signed.
+
+The extension does not update itself. For a new version, replace the files in the folder and choose **Reload** on the extensions page.
+
 - **Websites**: TikTok, Facebook, Instagram, X, Reddit, Vimeo, SoundCloud, Bilibili, Pinterest (`pinterest.com` only), Douyin, and XiaoHongShu. YouTube is only in the Firefox version, because Chrome's store removes extensions that help download from it. In Edge and Chrome, use the bookmark there. On Instagram, X, Reddit, Pinterest, and XiaoHongShu, the button waits until the page has a video.
 - **Small x**: Hides the button on that website.
 - **Pullio icon in the toolbar**: Sends the page, copies its link without tracking parts, and shows the button again. While Smart copy is on, Pullio offers a link copied here like any other.
 - **Privacy**: The extension sends nothing over the internet. [What it reads and saves](extension/PRIVACY.md).
+
+`npm run extension` builds both versions and their ZIP files in `extension/dist`.
 
 ### Build and release
 
@@ -192,7 +201,7 @@ To publish version 1.2.3, set it with `npm version 1.2.3 --no-git-tag-version`, 
 npx tsx scripts/sign-release.ts <path to Pullio_1.2.3_x64-setup.exe> <private key file>
 ```
 
-Attach the installer and the new `update.json` to the GitHub release `v1.2.3`. Never put the private key in the repository or on GitHub, and keep a backup: without it, installed copies cannot be updated.
+Attach the installer, the new `update.json`, and the two ZIP files of the browser extension from the same run to the GitHub release `v1.2.3`. Never put the private key in the repository or on GitHub, and keep a backup: without it, installed copies cannot be updated.
 
 ---
 

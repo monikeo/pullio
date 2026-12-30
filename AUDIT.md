@@ -308,7 +308,8 @@ Checked on Windows 11 on 2026-12-30. Unless a row says otherwise, the pages are 
 | SoundCloud help pages, tags, and lists counted as tracks | FIXED, also for Smart copy |
 | Space after a click on the button | FIXED: it pressed the button again instead of pausing the video |
 | A click in Firefox without Pullio | PASS: the page stays as it is |
-| A click opens the small window of the installed app; so does **Copy clean link** while Smart copy is on | NOT TESTED. The check is written (`tests/windows/installed-app.ts`) but has not run on GitHub yet |
+| Installed app, with the extension in real Edge and Chrome 159 on a stand-in page: the button, the toolbar menu, and **Copy clean link** while Smart copy is on each open the small window | PASS on GitHub's Windows Server 2025, run 52756900661. All 27 checks of that run passed |
+| The ZIP files as people use them: unpacked in the installed Edge and Chrome 159, and as a ZIP file in the installed Firefox 162 | PASS |
 | The browser's own "Open Pullio?" question, and real pages while signed in | NOT TESTED |
 
 While **Browser button** is off, Pullio ignores the extension like the bookmark, because both send the same kind of link. That was checked with the link itself, not with the extension.
@@ -323,6 +324,6 @@ While **Browser button** is off, Pullio ignores the extension like the bookmark,
 6. A publisher certificate for the Windows installer.
 7. Installing an update from a real GitHub release in the installed app.
 8. The browser button in a real bookmarks bar, in Firefox, and on the real YouTube page.
-9. The browser extension with the installed app, and on Reddit, X, Vimeo, Douyin, and XiaoHongShu.
-10. Whether the stores accept the extension. Chrome and Firefox do not allow extensions that only open another app, and Chrome bans unauthorized downloads on every website.
+9. The browser extension on real videos of Reddit, X, Vimeo, Douyin, and XiaoHongShu, and its toolbar menu in Firefox.
+10. The extension is not in a store, by choice. So it needs developer mode in Edge and Chrome, does not update itself, and stays in Firefox only until that closes.
 

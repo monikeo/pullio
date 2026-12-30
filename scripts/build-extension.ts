@@ -1,12 +1,15 @@
 /**
  * Builds the browser extension: `extension/dist/chrome` for Chrome and Edge, and `extension/dist/firefox`.
+ * Also makes a ZIP file of each, for the release page.
  *
  *   npm run extension
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { ZipFile } from 'yazl';
 import { SITES } from '../extension/sites';
 
 export type Browser = 'chrome' | 'firefox';
@@ -50,6 +53,20 @@ export async function buildExtension(browser: Browser, target = path.join(SOURCE
   return target;
 }
 
+/** The README links to these names, so they stay the same in every release. */
+const ZIP_NAMES = { chrome: 'pullio-extension-edge-chrome.zip', firefox: 'pullio-extension-firefox.zip' };
+
+/** Packs a built version. The manifest is at the top, where browsers look for it. */
+export async function packExtension(browser: Browser, folder: string): Promise<string> {
+  const zip = new ZipFile(); const target = path.join(path.dirname(folder), ZIP_NAMES[browser]);
+  for (const entry of fs.readdirSync(folder, { recursive: true, withFileTypes: true })) {
+    const file = path.join(entry.parentPath, entry.name);
+    if (entry.isFile()) zip.addFile(file, path.relative(folder, file).replaceAll('\\', '/'));
+  }
+  zip.end(); await pipeline(zip.outputStream, fs.createWriteStream(target));
+  return target;
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  for (const browser of ['chrome', 'firefox'] as const) console.log(await buildExtension(browser));
+  for (const browser of ['chrome', 'firefox'] as const) { const folder = await buildExtension(browser); console.log(`${folder}\n${await packExtension(browser, folder)}`); }
 }

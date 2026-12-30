@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { buildExtension } from '../scripts/build-extension';
+import { buildExtension, packExtension } from '../scripts/build-extension';
 import { SITES } from '../extension/sites';
 import { offerLink } from '../extension/shared';
 import { detectProviderFromUrl } from '../src/lib/providers';
@@ -23,6 +23,11 @@ test('both versions of the extension ask for little, and only Firefox gets YouTu
     const everything = fs.readdirSync(target).filter((file) => /\.\w+$/.test(file)).map(read).join('\n');
     if (browser === 'chrome') assert.doesNotMatch(everything, /youtu/i, 'YouTube in the version for Chrome and Edge'); else assert.ok(script.matches.includes('https://*.youtube.com/*'));
     assert.equal(manifest.browser_specific_settings?.gecko.data_collection_permissions.required[0], browser === 'chrome' ? undefined : 'browsingActivity');
+
+    // The table at the end of a ZIP file has one entry for each file, which starts like this.
+    const zip = fs.readFileSync(await packExtension(browser, target)); const START = 'PK\x01\x02'; const listed: string[] = [];
+    for (let at = zip.indexOf(START); at >= 0; at = zip.indexOf(START, at + 4)) listed.push(zip.toString('utf8', at + 46, at + 46 + zip.readUInt16LE(at + 28)));
+    assert.deepEqual(listed.sort(), ['button.js', 'icons/128.png', 'icons/16.png', 'icons/32.png', 'icons/48.png', 'manifest.json', 'menu.css', 'menu.html', 'menu.js']);
   }
 });
 
