@@ -11,10 +11,17 @@ import { SavedAnalyses } from '../src/lib/savedAnalyses.server';
 import { SavedFiles, isCloudFolder, safeFileName, saveErrorMessage } from '../src/lib/savedFiles.server';
 import { FakeShell } from './fakeShell';
 
-const temporary = (t: TestContext, name: string) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), `pullio-${name}-`));
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
-  return directory;
+const newFolder = (name: string) => fs.mkdtempSync(path.join(os.tmpdir(), `pullio-${name}-`));
+const remove = (directory: string) => fs.rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+const temporary = (t: TestContext, name: string) => { const directory = newFolder(name); t.after(() => remove(directory)); return directory; };
+/**
+ * A stand-in for the app, in its own folder. The server stops before its folder is deleted. The other way around,
+ * a server that is still writing makes the deletion fail. Then nothing stops it, and the test run never ends.
+ */
+const newShell = (t: TestContext, name: string) => {
+  const directory = newFolder(name); const shell = new FakeShell(directory);
+  t.after(async () => { await shell.dispose(); remove(directory); });
+  return { directory, shell };
 };
 const until = async <T>(check: () => T | Promise<T>, what: string, timeoutMs = 30_000): Promise<NonNullable<T>> => {
   for (const end = Date.now() + timeoutMs; Date.now() < end;) { const value = await check(); if (value) return value; await new Promise((resolve) => setTimeout(resolve, 50)); }
@@ -94,7 +101,7 @@ test('start settings are checked and removed from the environment', () => {
 });
 
 test('only the window that has the start key reaches anything', { timeout: 60_000 }, async (t) => {
-  const shell = new FakeShell(temporary(t, 'gate')); t.after(() => shell.dispose()); await shell.start();
+  const { shell } = newShell(t, 'gate'); await shell.start();
   assert.notEqual(shell.port, 3000);
   for (const address of ['/', '/index.html', '/api/health', '/api/cookies', '/api/desktop', '/desktop/state.js', '/manifest.json', '/desktop/start', '/desktop/start?key=wrong', `/desktop/start?key=${shell.secret}x`]) {
     const response = await fetch(shell.url + address, { redirect: 'manual' });
@@ -121,7 +128,7 @@ test('only the window that has the start key reaches anything', { timeout: 60_00
 });
 
 test('settings, folders and notifications go through the app, and survive a restart', { timeout: 90_000 }, async (t) => {
-  const directory = temporary(t, 'settings'); const shell = new FakeShell(directory); t.after(() => shell.dispose()); await shell.start(); await shell.open();
+  const { directory, shell } = newShell(t, 'settings'); await shell.start(); await shell.open();
   const post = (address: string, body: unknown = {}) => shell.request(`/api/desktop${address}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const read = async () => (await shell.request('/api/desktop')).json();
   assert.deepEqual(await read(), { version: JSON.parse(fs.readFileSync('package.json', 'utf8')).version, folder: path.join(directory, 'Downloads', 'Pullio'), keepRunning: true, autoUpdate: true, smartCopy: false, browserButton: false, autostart: false, update: { version: JSON.parse(fs.readFileSync('package.json', 'utf8')).version, phase: 'off' } });
@@ -158,7 +165,7 @@ test('settings, folders and notifications go through the app, and survive a rest
 });
 
 test('a copied video link is offered, and nothing happens before a click', { timeout: 90_000 }, async (t) => {
-  const shell = new FakeShell(temporary(t, 'offer')); t.after(() => shell.dispose()); await shell.start(); await shell.open();
+  const { shell } = newShell(t, 'offer'); await shell.start(); await shell.open();
   const post = (address: string, body: unknown = {}) => shell.request(`/api/desktop${address}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const offers = () => shell.messages.filter((message) => message.type === 'offer'); const read = async () => (await shell.request('/api/desktop/offer')).json();
   const copy = async (text: unknown) => { shell.send({ type: 'copied', text }); await shell.settled(); };
@@ -206,7 +213,7 @@ test('a copied video link is offered, and nothing happens before a click', { tim
 });
 
 test('a finished download is saved to the folder, shown there, and saved again when it is gone', { timeout: 90_000 }, async (t) => {
-  const directory = temporary(t, 'download'); const shell = new FakeShell(directory); t.after(() => shell.dispose()); await shell.start(); await shell.open();
+  const { directory, shell } = newShell(t, 'download'); await shell.start(); await shell.open();
   const post = (address: string, body: unknown) => shell.request(address, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   assert.equal((await post('/api/cookies', { cookies: 'sid=secret-value', domain: '.example.com' })).status, 200);
   const { jobId } = await (await post('/api/queue', { url: 'https://demo.pullio.invalid/video', itag: '720p', title: 'Desktop clip', provider: 'generic', type: 'video', targetContainer: 'mp4' })).json();
