@@ -287,7 +287,7 @@ Checked in the installed app on the same kind of machine, in run 52572089390. Al
 
 Copied text is read only while Smart copy is on. It stays on the computer, is not saved, and no website is contacted before a click.
 
-### Browser extension (new, not in a store)
+### Browser extension (new in 2.4.0, not in a store)
 
 Checked on Windows 11 on 2026-12-30. Unless a row says otherwise, the pages are stand-ins at the real addresses, and a stand-in takes the place of Pullio.
 
